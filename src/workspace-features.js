@@ -2,7 +2,7 @@ import {EditorView} from '@codemirror/view';
 import {foldedRanges,foldEffect,unfoldEffect} from '@codemirror/language';
 import {rawToLf,lfToRaw} from './document.js';
 import {lineAt} from './editing.js';
-import {linkedEditor,activeSourceLine} from './linked-editor.js';
+import {linkedEditor,activeSourceLine,showSourceSearchMatch} from './linked-editor.js';
 import {linkAt,outlineFromHeadings} from './navigation.js';
 import {host,isDesktop} from './bridge.js';
 import {searchText,regexSamples} from './search.js';
@@ -26,7 +26,7 @@ const englishSamples={
 };
 export class WorkspaceFeatures{
   constructor(api){
-    this.api=api;this.headings=[];this.owner='source';this.suppressUntil=0;
+    this.api=api;this.headings=[];this.owner='source';this.suppressUntil=0;this.searchRun=0;
     // UI tests wait for the actual scroll-synchronization guard, not a guessed delay.
     // Vite removes this hook from production builds.
     if(import.meta.env.DEV)window.__mdSplitScrollReady=()=>performance.now()>=this.suppressUntil;
@@ -37,8 +37,18 @@ export class WorkspaceFeatures{
     $('#text-preview').addEventListener('csv-viewport-change',()=>{this.owner='preview';this.suppressUntil=0;this.onScroll('preview');});
     $('#preview').addEventListener('click',e=>{if(e.ctrlKey&&!e.target.closest('a,button,input,select,textarea'))this.previewLink(e);});
     $('#preview').addEventListener('dblclick',e=>{if(!e.target.closest('a,button,input,select,textarea'))this.previewLink(e);});
-    $('#search-panel').addEventListener('click',e=>{const action=e.target.closest('[data-search]')?.dataset.search;if(action==='close')$('#search-panel').hidden=true;else if(action==='samples')this.samples();else if(action==='reference')this.regexReference();else if(action)this.api.guard(()=>this.search(action))();});
-    $('#find-text').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();this.api.guard(()=>this.search(e.shiftKey?'prev':'next'))();}if(e.key==='Escape'){$('#search-panel').hidden=true;api.editor()?.focus();}});
+    $('#search-panel').addEventListener('click',e=>{const action=e.target.closest('[data-search]')?.dataset.search;if(action==='close')this.closeSearch();else if(action==='samples')this.samples();else if(action==='reference')this.regexReference();else if(action)this.api.guard(()=>this.search(action))();});
+    $('#find-text').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();this.api.guard(()=>this.search(e.shiftKey?'prev':'next'))();}if(e.key==='Escape'){this.closeSearch();api.editor()?.focus();}});
+    $('#search-panel').addEventListener('input',e=>{if(e.target.matches('#find-text,#find-regex,#find-case'))this.clearSearchMatch();});
+    $('#preview').addEventListener('beforeinput',()=>{if(this.previewSearchMatch)this.clearPreviewSearchMatch();});
+    document.addEventListener('selectionchange',()=>{
+      const match=this.previewSearchMatch;
+      if(!match)return;
+      const selection=window.getSelection();
+      const range=selection?.rangeCount?selection.getRangeAt(0):null;
+      if(!range||range.collapsed||range.startContainer!==match.startContainer||range.startOffset!==match.startOffset||
+         range.endContainer!==match.endContainer||range.endOffset!==match.endOffset)this.clearPreviewSearchMatch();
+    });
     $('#outline-expand').onclick=()=>this.foldAll(false);$('#outline-collapse').onclick=()=>this.foldAll(true);
     document.addEventListener('keydown',e=>{if(e.key==='F3'&&!e.target.closest('dialog')){e.preventDefault();if($('#search-panel').hidden)this.openSearch();else this.api.guard(()=>this.search(e.shiftKey?'prev':'next'))();}});
   }
@@ -150,12 +160,38 @@ export class WorkspaceFeatures{
     return {document:d,text,richSelection};
   }
   rememberSearchSelection(){this.pendingSearchSelection=this.captureSearchSelection();}
+  clearPreviewSearchMatch(){
+    this.previewSearchMatch=null;
+    $('#preview').classList.remove('search-match-active');
+  }
+  clearSearchMatch(){
+    this.searchRun++;
+    this.clearPreviewSearchMatch();
+    this.api.editor()?.dispatch({effects:showSourceSearchMatch.of(null)});
+  }
+  closeSearch(){
+    $('#search-panel').hidden=true;
+    this.clearSearchMatch();
+  }
+  highlightSearchMatch(d,from,to){
+    const editor=this.api.editor();
+    if(editor?.hasFocus){
+      editor.dispatch({effects:showSourceSearchMatch.of({from:rawToLf(d.raw,from),to:rawToLf(d.raw,to)})});
+      return;
+    }
+    const preview=$('#preview'),selection=window.getSelection();
+    if(selection?.rangeCount&&!selection.isCollapsed&&preview.contains(selection.anchorNode)&&preview.contains(selection.focusNode)){
+      this.previewSearchMatch=selection.getRangeAt(0).cloneRange();
+      preview.classList.add('search-match-active');
+    }
+  }
   openSearch(replace=false,forwarded=null){
     const snapshot=forwarded?{document:this.api.current(),text:String(forwarded.text||''),richSelection:!!forwarded.richSelection}:(this.pendingSearchSelection||this.captureSearchSelection());this.pendingSearchSelection=null;
     $('#search-panel').hidden=false;$('#replace-row').hidden=!replace;
     if(snapshot.document===this.api.current()&&snapshot.text){
       if(/[\r\n]/.test(snapshot.text))$('#search-message').textContent=tr('複数行の選択は検索欄に転記できません。1行を選択してください。','A multiline selection cannot be copied to the search field. Select a single line.');
       else{
+        if($('#find-text').value!==snapshot.text||$('#find-regex').checked)this.clearSearchMatch();
         $('#find-text').value=snapshot.text;$('#find-regex').checked=false;
         $('#search-message').textContent=snapshot.richSelection?tr('選択した表示文字を転記しました。原文に書式記号が含まれる場合は一致しないことがあります。','The selected displayed text was copied. It may not match the source if formatting marks are present.'):tr('選択した文字を転記しました（正規表現オフ）。','Selected text copied (regular expressions off).');
       }
@@ -163,11 +199,15 @@ export class WorkspaceFeatures{
     $('#find-text').focus();$('#find-text').select();
   }
   async search(action){
+    this.clearSearchMatch();
+    const run=this.searchRun;
     const d=this.api.current(),revision=d.revision,selection=d.selection,backward=action==='prev',find=action==='next'||backward;$('#search-message').textContent=tr('検索中…','Searching…');
     const request={text:d.raw,pattern:$('#find-text').value,replacement:$('#replace-text').value,regex:$('#find-regex').checked,ignoreCase:!$('#find-case').checked,action:find?'find':action,direction:backward?-1:1,from:backward?selection.from:action==='replace'?selection.from:selection.to,to:selection.to};
-    try{const result=await searchText(request,d);if(d!==this.api.current()||d.revision!==revision||d.raw!==request.text){$('#search-message').textContent=tr('文章が変わりました。もう一度検索してください。','The document changed. Search again.');return;}if(!result.count){$('#search-message').textContent=tr('見つかりませんでした','No matches found');return;}if(result.text!==undefined)this.api.apply(0,d.raw.length,result.text);
-      this.reveal(result.from,result.to);d.selection={from:result.from,to:result.to};this.api.selectSource(d.selection);this.suppressUntil=performance.now()+150;this.scrollPreview(result.from);this.active(result.from);$('#search-message').textContent=result.count.toLocaleString()+(find?tr('件一致',' matches'):tr('件置換',' replacements'));
-    }catch(e){$('#search-message').textContent=e.message;}
+    try{const result=await searchText(request,d);if(result.text===undefined&&run!==this.searchRun)return;if(d!==this.api.current()||d.revision!==revision||d.raw!==request.text){$('#search-message').textContent=tr('文章が変わりました。もう一度検索してください。','The document changed. Search again.');return;}if(!result.count){$('#search-message').textContent=tr('見つかりませんでした','No matches found');return;}if(result.text!==undefined)this.api.apply(0,d.raw.length,result.text);
+      this.reveal(result.from,result.to);d.selection={from:result.from,to:result.to};this.api.selectSource(d.selection);
+      if(run===this.searchRun&&result.text===undefined&&result.from<result.to)this.highlightSearchMatch(d,result.from,result.to);
+      this.suppressUntil=performance.now()+150;this.scrollPreview(result.from);this.active(result.from);$('#search-message').textContent=result.count.toLocaleString()+(find?tr('件一致',' matches'):tr('件置換',' replacements'));
+    }catch(e){if(run===this.searchRun)$('#search-message').textContent=e.message;}
   }
   async regexInfoDialog(title,body,setup){
     const modal=$('#modal'),ok=modal.querySelector('.dialog-actions [value="ok"]'),cancel=modal.querySelector('.dialog-actions [value="cancel"]');

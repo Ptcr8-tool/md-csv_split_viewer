@@ -14,6 +14,19 @@ dialog{width:465px;max-width:90vw;max-height:85vh;border:1px solid var(--line);b
 .cm-content .md-markup{color:var(--syntax-markup)}
 .cm-editor .cm-selectionBackground,.cm-editor.cm-focused .cm-selectionBackground{background:var(--selection)!important}
 ::selection{background:var(--selection);color:var(--text)}
+:root{--search-match-bg:#ffdc32;--search-match-text:#211804;--search-match-edge:#754500}
+.cm-content .cm-search-match{
+  background:var(--search-match-bg);
+  color:var(--search-match-text);
+  box-shadow:inset 0 1px var(--search-match-edge),inset 0 -1px var(--search-match-edge);
+}
+.cm-content .cm-search-match *{color:var(--search-match-text)}
+#preview.search-match-active::selection,
+#preview.search-match-active *::selection{background:var(--search-match-bg);color:var(--search-match-text)}
+@media (forced-colors:active){
+  :root{--search-match-bg:Highlight;--search-match-text:HighlightText;--search-match-edge:HighlightText}
+  .cm-content .cm-search-match{forced-color-adjust:none}
+}
 
 /* Linked and broken chains show scroll sync on and off independently of colour. */
 #sync-toggle .sync-unlinked{display:none}#sync-toggle[aria-pressed="false"] .sync-linked{display:none}#sync-toggle[aria-pressed="false"] .sync-unlinked{display:inline}
