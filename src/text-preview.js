@@ -20,6 +20,7 @@ import {openCsvContextMenu} from './csv-context-menu.js';
 import {host} from './bridge.js';
 import {applyCsvToolbarIcons} from './csv-toolbar-icons.js';
 import {csvRowAtPosition,visibleCsvRow} from './csv-links.js';
+import {csvSearchTextRange} from './csv-search-match.js';
 import {sortDelimitedRows,filteredCsvRows,moveDelimitedColumns} from './csv-sort-filter.js';
 
 import {DelimitedPreviewError,parseDelimited,encodeDelimitedCell} from './csv-parser.js';
@@ -35,6 +36,9 @@ const HTML_PREVIEW_MANUAL_THRESHOLD=2*1024*1024;
 
 const make=(tag,className,text)=>{const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node;};
 const delimiters={auto:null,comma:',',tab:'\t',semicolon:';'};
+const csvSearchHighlight='mdsplit-csv-search-match';
+const scrollDistance=(start,end,visibleStart,visibleEnd)=>start<visibleStart
+  ?start-visibleStart:Math.max(0,Math.min(start-visibleStart,end-visibleEnd));
 export class TextPreview{
   constructor(container,api={}){
     this.container=container;this.api=api;this.originalEditable=container.getAttribute('contenteditable');this.clear();
@@ -101,10 +105,11 @@ export class TextPreview{
   get visible(){return this._visible;}
   get editing(){return this._editing||null;}
   get hasEditor(){return !!this._editing;}
-  clear(){this._cellDragCleanup?.();this._cancelDialog?.();this._layoutShape=null;this.finishEdit({redraw:false,force:true});this.container.replaceChildren();this.container.hidden=true;this.container.classList.remove('text-preview');if(this.originalEditable===null)this.container.removeAttribute('contenteditable');else this.container.setAttribute('contenteditable',this.originalEditable);this._visible=false;this._activePosition=null;this._scrollLayout=null;this.raw=null;this.kind=null;this.cache=null;this.options=null;this.csvSettings=null;this.parsed=null;this._parsedRaw=null;this.scroller=null;this.status=null;this.pagination=null;this.view=normalizeCsvView();this.selection=null;this._resizeCleanup?.();this._resizeCleanup=null;}
+  clear(){this.setSearchMatch(null);this._cellDragCleanup?.();this._cancelDialog?.();this._layoutShape=null;this.finishEdit({redraw:false,force:true});this.container.replaceChildren();this.container.hidden=true;this.container.classList.remove('text-preview');if(this.originalEditable===null)this.container.removeAttribute('contenteditable');else this.container.setAttribute('contenteditable',this.originalEditable);this._visible=false;this._activePosition=null;this._scrollLayout=null;this.raw=null;this.kind=null;this.cache=null;this.options=null;this.csvSettings=null;this.parsed=null;this._parsedRaw=null;this.scroller=null;this.status=null;this.pagination=null;this.view=normalizeCsvView();this.selection=null;this._resizeCleanup?.();this._resizeCleanup=null;}
   render(raw,kind,options={}){
     if(!['html','csv','tsv'].includes(kind)){this.clear();return false;}
     const cache={docId:options.docId??options.documentId??null,fontSize:options.fontSize??14,delimiter:options.delimiter??null,header:options.header??null,language:currentUiLanguage(),view:JSON.stringify(normalizeCsvView(options.csvView??(this.cache?.docId===(options.docId??options.documentId??null)?this.view:{})))};
+    if(this._searchMatch&&(raw!==this._searchMatch.raw||this.kind!==kind||this.cache?.docId!==cache.docId))this.setSearchMatch(null);
     if(this._editing&&this.kind===kind&&this.cache?.docId===cache.docId){this.raw=raw;cache.language=this.cache.language;this.cache=cache;this.options=options;this.view=normalizeCsvView(options.csvView??this.view);return true;}
     if(this._editing)this.finishEdit({redraw:false,force:true});
     if(this.raw===raw&&this.kind===kind&&this.cache&&Object.keys(cache).every(key=>this.cache[key]===cache[key]))return true;
@@ -145,6 +150,7 @@ export class TextPreview{
   renderTable(){
     const wrapToggle=this.container.querySelector('input[data-csv-wrap]');if(wrapToggle)wrapToggle.checked=this.view.wrap;
     if(this._editing&&!this.finishEdit({redraw:false}))return;
+    this.clearSearchMatchMarks();
     this.scroller.replaceChildren();
     try{
       const delimiter=delimiters[this.csvSettings.delimiter]??(this.kind==='tsv'?'\t':',');const result=this.parsed&&this._parsedRaw===this.raw&&this.parsed.delimiter===delimiter?this.parsed:parseDelimited(this.raw,{delimiter,unlimited:this.csvSettings.allowLarge});const previous=this._layoutShape;
@@ -173,7 +179,7 @@ export class TextPreview{
       const scrollingRows=allRows.filter(i=>i>=this.view.freezeRows),scrollingCols=allCols.filter(i=>i>=this.view.freezeColumns);
       const rowSize=large?CSV_PAGE_ROWS:Math.max(1,scrollingRows.length),colSize=large?CSV_PAGE_COLUMNS:Math.max(1,scrollingCols.length),rowPages=Math.max(1,Math.ceil(scrollingRows.length/rowSize)),colPages=Math.max(1,Math.ceil(scrollingCols.length/colSize));
       this.csvSettings.rowPage=Math.min(this.csvSettings.rowPage||0,rowPages-1);this.csvSettings.columnPage=Math.min(this.csvSettings.columnPage||0,colPages-1);
-      this._scrollLayout={large,rowPages,scrollingRows,hiddenRows};
+      this._scrollLayout={large,rowPages,scrollingRows,scrollingCols,hiddenRows,colSize};
       const visibleRows=[...frozenRows,...scrollingRows.slice(this.csvSettings.rowPage*rowSize,(this.csvSettings.rowPage+1)*rowSize)],columns=[...frozenCols,...scrollingCols.slice(this.csvSettings.columnPage*colSize,(this.csvSettings.columnPage+1)*colSize)];
       this.pagination.replaceChildren();this.pagination.hidden=!large;
       if(large){
@@ -192,8 +198,97 @@ export class TextPreview{
       };
       if(this.csvSettings.header&&!hiddenRows.has(0))head.append(numberedRow(result.rows[0],0,true));else{const row=make('tr'),corner=make('th','text-preview-row-number');corner.append(this.selectAllButton());row.append(corner);for(const column of columns){const cell=make('th','csv-column-label',csvColumnLabel(column,this.view.columnLabel));cell.dataset.selectColumn=column;cell.dataset.gridColumn=column;const resize=make('span','csv-column-resize');resize.dataset.resizeColumn=column;cell.append(resize);row.append(cell);}head.append(row);}
       for(const index of visibleRows)body.append(numberedRow(result.rows[index],index,false));table.append(head,body);this.scroller.append(table);this.updateSelectionStatus();this.setActivePosition(this._activePosition);this.applySticky();
+      this.updateSearchMatchMarks();
       requestAnimationFrame(()=>{if(table.isConnected)this.applySticky();});
     }catch(error){this.parsed=null;this.pagination.replaceChildren();this.pagination.hidden=true;this.status.textContent=tr('表のプレビューを表示できません。原文の編集は続けられます。','Could not display the table preview. You can continue editing the source.');if(error instanceof DelimitedPreviewError&&error.code==='limit')this.offerLargePreview(error);else this.showError(error,this.scroller);}
+  }
+  clearSearchMatchMarks(){
+    if(!this._searchMatchCells?.length)return;
+    for(const cell of this._searchMatchCells)cell.classList.remove('csv-search-match-cell');
+    this._searchMatchCells=null;
+    globalThis.CSS?.highlights?.delete(csvSearchHighlight);
+  }
+  setSearchMatch(match){
+    if(!match){
+      this._searchMatch=null;
+      this.clearSearchMatchMarks();
+      return;
+    }
+    if(this._searchMatch?.range===match&&this._searchMatch.raw===this.raw)return;
+    this._searchMatch={range:match,raw:this.raw};
+    const layout=this._scrollLayout,p=this.scroller;
+    if(!layout||!this.parsed||!p)return;
+    // Keep hidden rows and columns hidden, but bring an off-page column into view.
+    const row=csvRowAtPosition(this.parsed.rowRanges,match.from);
+    if(!layout.hiddenRows.has(row)){
+      const column=layout.scrollingCols.findIndex(index=>csvSearchTextRange(this.raw,this.parsed.cellRanges[row]?.[index],match));
+      if(column>=0){
+        const page=Math.floor(column/layout.colSize);
+        if(page!==this.csvSettings.columnPage){
+          const top=p.scrollTop;
+          this.csvSettings.columnPage=page;
+          this.renderTable();
+          p.scrollTop=top;
+        }
+      }
+    }
+    const first=this.updateSearchMatchMarks()[0];
+    if(!first)return;
+    const content=first.startContainer.parentElement;
+    const cell=content.parentElement;
+    // Scrolling within the cell preserves fixed row heights and does not
+    // focus the preview or replace the source editor's selection.
+    if(!cell.classList.contains('csv-cell-folded')){
+      const rect=first.getClientRects()[0],box=content.getBoundingClientRect();
+      if(rect){
+        if(content.scrollWidth>content.clientWidth){
+          content.scrollLeft+=scrollDistance(rect.left,rect.right,box.left,box.left+content.clientWidth);
+        }
+        if(content.scrollHeight>content.clientHeight){
+          content.scrollTop+=scrollDistance(rect.top,rect.bottom,box.top,box.top+content.clientHeight);
+        }
+      }
+    }
+    const edge=p.getBoundingClientRect(),frozen=Number(cell.dataset.gridColumn)<this.view.freezeColumns;
+    const folded=cell.classList.contains('csv-cell-folded');
+    const box=(folded?null:first.getClientRects()[0])||cell.getBoundingClientRect();
+    const left=edge.left+(p.querySelector('.text-preview-row-number')?.getBoundingClientRect().width||0)+
+      [...p.querySelectorAll('col[data-column-size]')].reduce((width,col)=>Number(col.dataset.columnSize)<this.view.freezeColumns?width+parseFloat(col.style.width):width,0);
+    if(!frozen)p.scrollLeft+=scrollDistance(box.left,box.right,left,edge.left+p.clientWidth);
+    if(!cell.closest('thead')&&Number(cell.dataset.gridRow)>=this.view.freezeRows){
+      const stickyTop=parseFloat(p.querySelector('table')?.style.getPropertyValue('--csv-sticky-top'))||0;
+      p.scrollTop+=scrollDistance(box.top,box.bottom,edge.top+stickyTop,edge.top+p.clientHeight);
+    }
+  }
+  updateSearchMatchMarks(){
+    this.clearSearchMatchMarks();
+    const state=this._searchMatch,registry=globalThis.CSS?.highlights,ranges=[];
+    if(!state||state.raw!==this.raw||!registry||!this.parsed)return ranges;
+    const cells=[];
+    const {range:match}=state;
+    for(const row of this.scroller.querySelectorAll('tr[data-grid-row]')){
+      const index=Number(row.dataset.gridRow),source=this.parsed.rowRanges[index];
+      if(source.from>=match.to||source.to<=match.from)continue;
+      for(const cell of row.querySelectorAll('[data-grid-column]')){
+        const sourceCell=this.parsed.cellRanges[index][Number(cell.dataset.gridColumn)];
+        const offset=csvSearchTextRange(this.raw,sourceCell,match);
+        const node=cell.querySelector('.csv-cell-content')?.firstChild;
+        if(!offset||!node)continue;
+        const hit=document.createRange();
+        hit.setStart(node,offset.from);
+        hit.setEnd(node,offset.to);
+        ranges.push(hit);
+        cells.push(cell);
+        cell.classList.add('csv-search-match-cell');
+      }
+    }
+    if(ranges.length){
+      const highlight=new Highlight();
+      for(const range of ranges)highlight.add(range);
+      registry.set(csvSearchHighlight,highlight);
+      this._searchMatchCells=cells;
+    }
+    return ranges;
   }
   setActivePosition(position){
     this._activePosition=Number.isFinite(position)?position:null;
@@ -627,4 +722,3 @@ export class TextPreview{
     }return true;
   }
 }
-
