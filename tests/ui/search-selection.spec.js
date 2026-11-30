@@ -50,3 +50,44 @@ test('search stays immediately after redo when switching file types',async({page
   await page.locator('.tab-name').first().click();
   await check('formatbar');
 });
+
+test('only the current source search match is yellow across themes',async({page})=>{
+  await setText(page,'before **needle** and **needle** after');
+  await openSearch(page);
+  await page.locator('#find-text').fill('needle');
+  const next=page.locator('[data-search="next"]');
+  const hit=page.locator('#source .cm-search-match');
+  await next.click();
+  await expect(hit).toHaveCount(1);
+  await expect(hit).toHaveText('needle');
+  for(const [theme,palette] of [['dark','black'],['light','blue'],['light','parchment']]){
+    await page.evaluate(([theme,palette])=>Object.assign(document.documentElement.dataset,{theme,palette}),[theme,palette]);
+    await expect(hit).toHaveCSS('background-color','rgb(255, 220, 50)');
+    await expect(hit).toHaveCSS('color','rgb(33, 24, 4)');
+  }
+  const first=await page.evaluate(()=>window.__mdSplit.editor().state.selection.main.from);
+  await next.click();
+  await expect.poll(()=>page.evaluate(()=>window.__mdSplit.editor().state.selection.main.from)).toBeGreaterThan(first);
+  await expect(hit).toHaveCount(1);
+  await selectSource(page,0,6);
+  await expect(hit).toHaveCount(0);
+  await expect(page.locator('#source .cm-selectionBackground').first()).toBeVisible();
+  await next.click();
+  await expect(hit).toHaveCount(1);
+  await page.getByRole('button',{name:'検索を閉じる',exact:true}).click();
+  await expect(hit).toHaveCount(0);
+});
+
+test('Markdown preview-only uses the yellow selection for the search match',async({page})=>{
+  await setText(page,'before **needle** after');
+  await page.locator('[data-cmd="view-preview"]').click();
+  await openSearch(page);
+  await page.locator('#find-text').fill('needle');
+  await page.locator('[data-search="next"]').click();
+  const preview=page.locator('#preview');
+  await expect(preview).toHaveClass(/search-match-active/);
+  expect(await page.evaluate(()=>window.getSelection().toString())).toBe('needle');
+  expect(await preview.locator('strong').evaluate(node=>getComputedStyle(node,'::selection').backgroundColor)).toBe('rgb(255, 220, 50)');
+  await preview.evaluate(()=>window.getSelection().collapseToStart());
+  await expect(preview).not.toHaveClass(/search-match-active/);
+});
