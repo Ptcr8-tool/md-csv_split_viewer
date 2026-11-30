@@ -46,6 +46,17 @@ describe('bounded CSV and TSV parsing',()=>{
     for(const [raw,options] of [['12345',{maxSourceLength:4}],['a\nb\nc',{maxRows:2}],['a,b,c',{maxColumns:2}],['a,b\nc,d',{maxCells:3}],['a,b,c\nx',{maxCells:4}],['"long"',{maxCellLength:3}]])expect(()=>parseDelimited(raw,options)).toThrow(/確認が必要/);
     expect(()=>parseDelimited('x'.repeat(PREVIEW_LIMITS.maxSourceLength+1),{maxSourceLength:Infinity})).toThrow(/確認が必要/);expect(()=>parseDelimited('a,'.repeat(PREVIEW_LIMITS.maxColumns+1),{maxColumns:1e9})).toThrow(/列/);
   });
+  it('allows preview up to 10000 cells regardless of record count',()=>{
+    const exact=Array.from({length:1000},()=>Array(10).fill('v').join(',')).join('\r\n')+'\r\n';
+    expect(parseDelimited(exact,{previewCellLimit:true}).rowCount).toBe(1000);
+    expect(()=>parseDelimited(exact+'extra',{previewCellLimit:true})).toThrow(/10,000/);
+    expect(parseDelimited(Array(5000).fill('a,b').join('\n'),{previewCellLimit:true}).rowCount).toBe(5000);
+    expect(()=>parseDelimited(Array(5001).fill('a,b').join('\n'),{previewCellLimit:true})).toThrow(/10,000/);
+    expect(parseDelimited('x'.repeat(PREVIEW_LIMITS.maxSourceLength+1),{previewCellLimit:true}).rowCount).toBe(1);
+    expect(parseDelimited('a,'.repeat(101)+'z',{previewCellLimit:true}).columnCount).toBe(102);
+    expect(parseDelimited('"first\r\nsecond",value',{previewCellLimit:true}).rows[0][0]).toBe('first\r\nsecond');
+    expect(()=>parseDelimited('"invalid"z',{previewCellLimit:true})).toThrow(/引用符/);
+  });
   it('accepts larger rows, columns and cells after explicit user approval',()=>{
     const rows=Array.from({length:1002},(_,i)=>String(i)).join('\n');
     expect(parseDelimited(rows,{unlimited:true}).rowCount).toBe(1002);

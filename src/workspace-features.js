@@ -2,7 +2,7 @@ import {EditorView} from '@codemirror/view';
 import {foldedRanges,foldEffect,unfoldEffect} from '@codemirror/language';
 import {rawToLf,lfToRaw} from './document.js';
 import {lineAt} from './editing.js';
-import {linkedEditor,activeSourceLine} from './linked-editor.js';
+import {linkedEditor,activeSourceLine,showSourceSearchMatch} from './linked-editor.js';
 import {linkAt,outlineFromHeadings} from './navigation.js';
 import {host,isDesktop} from './bridge.js';
 import {searchText,regexSamples} from './search.js';
@@ -26,7 +26,7 @@ const englishSamples={
 };
 export class WorkspaceFeatures{
   constructor(api){
-    this.api=api;this.headings=[];this.owner='source';this.suppressUntil=0;
+    this.api=api;this.headings=[];this.owner='source';this.suppressUntil=0;this.searchRun=0;
     // UI tests wait for the actual scroll-synchronization guard, not a guessed delay.
     // Vite removes this hook from production builds.
     if(import.meta.env.DEV)window.__mdSplitScrollReady=()=>performance.now()>=this.suppressUntil;
@@ -37,12 +37,30 @@ export class WorkspaceFeatures{
     $('#text-preview').addEventListener('csv-viewport-change',()=>{this.owner='preview';this.suppressUntil=0;this.onScroll('preview');});
     $('#preview').addEventListener('click',e=>{if(e.ctrlKey&&!e.target.closest('a,button,input,select,textarea'))this.previewLink(e);});
     $('#preview').addEventListener('dblclick',e=>{if(!e.target.closest('a,button,input,select,textarea'))this.previewLink(e);});
-    $('#search-panel').addEventListener('click',e=>{const action=e.target.closest('[data-search]')?.dataset.search;if(action==='close')$('#search-panel').hidden=true;else if(action==='samples')this.samples();else if(action==='reference')this.regexReference();else if(action)this.api.guard(()=>this.search(action))();});
-    $('#find-text').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();this.api.guard(()=>this.search(e.shiftKey?'prev':'next'))();}if(e.key==='Escape'){$('#search-panel').hidden=true;api.editor()?.focus();}});
+    $('#search-panel').addEventListener('click',e=>{const action=e.target.closest('[data-search]')?.dataset.search;if(action==='close')this.closeSearch();else if(action==='samples')this.samples();else if(action==='reference')this.regexReference();else if(action)this.api.guard(()=>this.search(action))();});
+    $('#find-text').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();this.api.guard(()=>this.search(e.shiftKey?'prev':'next'))();}if(e.key==='Escape'){this.closeSearch();api.editor()?.focus();}});
+    $('#search-panel').addEventListener('input',e=>{if(e.target.matches('#find-text,#find-regex,#find-case'))this.clearSearchMatch();});
+    $('#preview').addEventListener('beforeinput',()=>this.clearActiveSearchMatch());
+    $('#preview').addEventListener('pointerdown',event=>{
+      if(event.button===0&&event.target.closest('.md-leaf'))this.clearActiveSearchMatch();
+    });
+    document.addEventListener('selectionchange',()=>{
+      const match=this.previewSearchMatch;
+      if(!match)return;
+      const selection=window.getSelection();
+      const range=selection?.rangeCount?selection.getRangeAt(0):null;
+      if(!range||range.collapsed||range.startContainer!==match.startContainer||range.startOffset!==match.startOffset||
+         range.endContainer!==match.endContainer||range.endOffset!==match.endOffset)this.clearSearchMatch();
+    });
     $('#outline-expand').onclick=()=>this.foldAll(false);$('#outline-collapse').onclick=()=>this.foldAll(true);
     document.addEventListener('keydown',e=>{if(e.key==='F3'&&!e.target.closest('dialog')){e.preventDefault();if($('#search-panel').hidden)this.openSearch();else this.api.guard(()=>this.search(e.shiftKey?'prev':'next'))();}});
   }
-  extensions(){return [...linkedEditor(()=>this.headings,from=>this.toggleHeading(from)),EditorView.updateListener.of(update=>this.sourceFoldChanged(update))];}
+  extensions(){
+    return [...linkedEditor(()=>this.headings,from=>this.toggleHeading(from)),EditorView.updateListener.of(update=>{
+      this.sourceFoldChanged(update);
+      if(this.searchMatch&&(update.docChanged||update.selectionSet))this.clearSearchMatch({clearSource:false});
+    })];
+  }
   sourceFoldChanged(update){
     if(this.syncingFolds||update.docChanged)return;
     const d=this.api.current();if(!d)return;
@@ -70,8 +88,9 @@ export class WorkspaceFeatures{
   closedAnchors(){const d=this.api.current();if(!d.foldAnchors)d.foldAnchors=[];d.foldAnchors=d.foldAnchors.filter(a=>a.valid);return d.foldAnchors;}
   render(){
     const {api}=this,d=api.current(),cm=api.editor();if(!d||!cm)return;
+    if(this.searchMatch&&(this.searchMatch.document!==d||this.searchMatch.raw!==d.raw))this.clearSearchMatch();
     const html=api.isHtml?.()===true;
-    if(api.isMarkdown?.()===false&&!html){this.headings=[];$('#outline-panel').hidden=true;$('#outline-tree').replaceChildren();$('#sync-toggle').classList.toggle('selected',!!api.settings().sync);$('#sync-toggle').setAttribute('aria-pressed',String(!!api.settings().sync));this.active(d.selection.from);return;}
+    if(api.isMarkdown?.()===false&&!html){this.headings=[];$('#outline-panel').hidden=true;$('#outline-tree').replaceChildren();$('#sync-toggle').classList.toggle('selected',!!api.settings().sync);$('#sync-toggle').setAttribute('aria-pressed',String(!!api.settings().sync));this.active(d.selection.from);this.refreshPreviewSearchMatch();return;}
     if(html&&d.raw.length>HTML_OUTLINE_MANUAL_THRESHOLD){
       if(this.htmlOutlineState?.doc!==d)this.htmlOutlineState={doc:d,raw:null,headings:null};
       const state=this.htmlOutlineState;
@@ -91,6 +110,7 @@ export class WorkspaceFeatures{
     const list=$('#outline-tree');list.replaceChildren();if(!this.headings.length){const n=document.createElement('p');n.className='muted';n.textContent=html?tr('HTMLに h1〜h6 を追加すると、ここに一覧が表示されます。','Add h1–h6 headings to the HTML to display them here.'):tr('見出し（#）を追加すると、ここに一覧が表示されます。','Add headings (#) to display them here.');list.append(n);}
     const closedEnds=[];for(const h of this.headings){while(closedEnds.length&&h.from>=closedEnds.at(-1))closedEnds.pop();const row=document.createElement('div');row.className='outline-row';row.style.paddingLeft=(h.level-1)*13+'px';row.dataset.from=h.from;row.hidden=closedEnds.length>0;if(h.closed)closedEnds.push(h.end);const fold=document.createElement('button');fold.className='outline-fold';fold.type='button';fold.textContent=h.closed?'▸':'▾';fold.disabled=h.foldTo<=h.to;fold.setAttribute('aria-label',(h.closed?tr('開く: ','Expand: '):tr('折りたたむ: ','Collapse: '))+h.text);fold.setAttribute('aria-expanded',String(!h.closed));fold.onclick=()=>this.toggleHeading(h.from);const jump=document.createElement('button');jump.className='outline-jump';jump.type='button';jump.textContent=h.text||tr('（空の見出し）','(Empty heading)');jump.title=tr('見出し','Heading ')+h.level+': '+h.text;jump.onclick=()=>this.jump(h.from);row.append(fold,jump);list.append(row);}
     this.active(d.selection.from);
+    this.refreshPreviewSearchMatch();
   }
   toggleHeading(from){const h=this.headings.find(h=>h.from===from);if(!h||h.foldTo<=h.to)return;const anchors=this.closedAnchors(),old=anchors.find(a=>a.from===from);if(old){old.dispose();this.api.current().foldAnchors=anchors.filter(a=>a!==old);}else anchors.push(this.api.current().trackRange({from,to:from}));this.suppressUntil=performance.now()+150;this.api.render();}
   foldAll(closed){for(const a of this.closedAnchors())a.dispose();this.api.current().foldAnchors=closed?this.headings.filter(h=>h.foldTo>h.to).map(h=>this.api.current().trackRange({from:h.from,to:h.from})):[];this.suppressUntil=performance.now()+150;this.api.render();}
@@ -150,12 +170,70 @@ export class WorkspaceFeatures{
     return {document:d,text,richSelection};
   }
   rememberSearchSelection(){this.pendingSearchSelection=this.captureSearchSelection();}
+  clearActiveSearchMatch(){
+    if(this.searchMatch)this.clearSearchMatch();
+  }
+  clearSearchMatch({clearSource=true}={}){
+    this.searchRun++;
+    this.searchMatch=null;
+    this.previewSearchMatch=null;
+    $('#preview').classList.remove('search-match-active');
+    globalThis.CSS?.highlights?.delete('mdsplit-markdown-search-match');
+    this.searchMatchGrid?.setSearchMatch(null);
+    this.searchMatchGrid=null;
+    if(clearSource)this.api.editor()?.dispatch({effects:showSourceSearchMatch.of(null)});
+  }
+  closeSearch(){
+    $('#search-panel').hidden=true;
+    this.clearSearchMatch();
+  }
+  highlightSearchMatch(d,from,to){
+    this.searchMatch={document:d,raw:d.raw,from,to};
+    const editor=this.api.editor();
+    editor?.dispatch({effects:showSourceSearchMatch.of({from:rawToLf(d.raw,from),to:rawToLf(d.raw,to)})});
+    const preview=$('#preview'),selection=window.getSelection();
+    if(!editor?.hasFocus&&selection?.rangeCount&&!selection.isCollapsed&&preview.contains(selection.anchorNode)&&preview.contains(selection.focusNode)){
+      this.previewSearchMatch=selection.getRangeAt(0).cloneRange();
+      preview.classList.add('search-match-active');
+    }
+    this.refreshPreviewSearchMatch();
+  }
+  refreshPreviewSearchMatch(){
+    const match=this.searchMatch;
+    if(!match)return;
+    const grid=this.grid();
+    if(grid&&grid!==this.searchMatchGrid){
+      this.searchMatchGrid=grid;
+      this.scrollPreview(match.from);
+      grid.setSearchMatch(match);
+    }
+    const registry=globalThis.CSS?.highlights;
+    if(!registry||this.api.isMarkdown?.()===false)return;
+    const highlight=new Highlight();
+    for(const {node,map,from,to} of this.api.rich.leaves){
+      if(from>=match.to)break;
+      if(to<=match.from||from===to||!node.isConnected)continue;
+      // Each leaf maps rendered UTF-16 boundaries to source offsets.
+      // Include the displayed character if the match touches its source span.
+      const start=Math.max(0,map.findIndex(offset=>offset>match.from)-1);
+      const end=map.findIndex(offset=>offset>=match.to);
+      const stop=end<0?node.length:Math.min(end,node.length);
+      if(start>=stop)continue;
+      const range=document.createRange();
+      range.setStart(node,start);
+      range.setEnd(node,stop);
+      highlight.add(range);
+    }
+    if(highlight.size)registry.set('mdsplit-markdown-search-match',highlight);
+    else registry.delete('mdsplit-markdown-search-match');
+  }
   openSearch(replace=false,forwarded=null){
     const snapshot=forwarded?{document:this.api.current(),text:String(forwarded.text||''),richSelection:!!forwarded.richSelection}:(this.pendingSearchSelection||this.captureSearchSelection());this.pendingSearchSelection=null;
     $('#search-panel').hidden=false;$('#replace-row').hidden=!replace;
     if(snapshot.document===this.api.current()&&snapshot.text){
       if(/[\r\n]/.test(snapshot.text))$('#search-message').textContent=tr('複数行の選択は検索欄に転記できません。1行を選択してください。','A multiline selection cannot be copied to the search field. Select a single line.');
       else{
+        if($('#find-text').value!==snapshot.text||$('#find-regex').checked)this.clearSearchMatch();
         $('#find-text').value=snapshot.text;$('#find-regex').checked=false;
         $('#search-message').textContent=snapshot.richSelection?tr('選択した表示文字を転記しました。原文に書式記号が含まれる場合は一致しないことがあります。','The selected displayed text was copied. It may not match the source if formatting marks are present.'):tr('選択した文字を転記しました（正規表現オフ）。','Selected text copied (regular expressions off).');
       }
@@ -163,11 +241,17 @@ export class WorkspaceFeatures{
     $('#find-text').focus();$('#find-text').select();
   }
   async search(action){
+    this.clearSearchMatch();
+    const run=this.searchRun;
     const d=this.api.current(),revision=d.revision,selection=d.selection,backward=action==='prev',find=action==='next'||backward;$('#search-message').textContent=tr('検索中…','Searching…');
     const request={text:d.raw,pattern:$('#find-text').value,replacement:$('#replace-text').value,regex:$('#find-regex').checked,ignoreCase:!$('#find-case').checked,action:find?'find':action,direction:backward?-1:1,from:backward?selection.from:action==='replace'?selection.from:selection.to,to:selection.to};
-    try{const result=await searchText(request,d);if(d!==this.api.current()||d.revision!==revision||d.raw!==request.text){$('#search-message').textContent=tr('文章が変わりました。もう一度検索してください。','The document changed. Search again.');return;}if(!result.count){$('#search-message').textContent=tr('見つかりませんでした','No matches found');return;}if(result.text!==undefined)this.api.apply(0,d.raw.length,result.text);
-      this.reveal(result.from,result.to);d.selection={from:result.from,to:result.to};this.api.selectSource(d.selection);this.suppressUntil=performance.now()+150;this.scrollPreview(result.from);this.active(result.from);$('#search-message').textContent=result.count.toLocaleString()+(find?tr('件一致',' matches'):tr('件置換',' replacements'));
-    }catch(e){$('#search-message').textContent=e.message;}
+    try{const result=await searchText(request,d);if(result.text===undefined&&run!==this.searchRun)return;if(d!==this.api.current()||d.revision!==revision||d.raw!==request.text){$('#search-message').textContent=tr('文章が変わりました。もう一度検索してください。','The document changed. Search again.');return;}if(!result.count){$('#search-message').textContent=tr('見つかりませんでした','No matches found');return;}if(result.text!==undefined)this.api.apply(0,d.raw.length,result.text);
+      this.reveal(result.from,result.to);d.selection={from:result.from,to:result.to};this.api.selectSource(d.selection);
+      this.suppressUntil=performance.now()+150;
+      if(run===this.searchRun&&result.text===undefined&&result.from<result.to)this.highlightSearchMatch(d,result.from,result.to);
+      if(!this.searchMatchGrid)this.scrollPreview(result.from);
+      this.active(result.from);$('#search-message').textContent=result.count.toLocaleString()+(find?tr('件一致',' matches'):tr('件置換',' replacements'));
+    }catch(e){if(run===this.searchRun)$('#search-message').textContent=e.message;}
   }
   async regexInfoDialog(title,body,setup){
     const modal=$('#modal'),ok=modal.querySelector('.dialog-actions [value="ok"]'),cancel=modal.querySelector('.dialog-actions [value="cancel"]');
