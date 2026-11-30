@@ -160,7 +160,7 @@ export class TextPreview{
     if(this._editing&&!this.finishEdit({redraw:false}))return;
     this.scroller.replaceChildren();
     try{
-      const delimiter=delimiters[this.csvSettings.delimiter]??(this.kind==='tsv'?'\t':',');const result=this.parsed&&this._parsedRaw===this.raw&&this.parsed.delimiter===delimiter?this.parsed:parseDelimited(this.raw,{delimiter,unlimited:this.csvSettings.allowLarge});const previous=this._layoutShape;
+      const delimiter=delimiters[this.csvSettings.delimiter]??(this.kind==='tsv'?'\t':',');const result=this.parsed&&this._parsedRaw===this.raw&&this.parsed.delimiter===delimiter?this.parsed:parseDelimited(this.raw,{delimiter,unlimited:this.csvSettings.allowLarge,rowLimitOnly:true});const previous=this._layoutShape;
       if(previous&&(previous.rows!==result.rowCount||previous.columns!==result.columnCount)){
         const same=(a,b)=>a&&a.rows===b.rows&&a.columns===b.columns;
         const next={rows:result.rowCount,columns:result.columnCount};
@@ -176,7 +176,7 @@ export class TextPreview{
       const editable=typeof this.api.patch==='function';
       this.status.textContent=tr(`${result.rowCount.toLocaleString()}行 · 最大${result.columnCount.toLocaleString()}列${editable?' · セルを選んで入力・ダブルクリックで編集 · Ctrl+Cでコピー · Ctrl+Vで貼り付け':'（読み取り専用）'}`,`${result.rowCount.toLocaleString()} rows · up to ${result.columnCount.toLocaleString()} columns${editable?' · Select a cell and type or double-click to edit · Ctrl+C to copy · Ctrl+V to paste':' (read only)'}`);
        if(!result.rows.length){this._scrollLayout=null;this.pagination.replaceChildren();this.pagination.hidden=true;this.scroller.append(make('p','text-preview-empty',tr('内容がありません。','No content.')));this.updateSelectionStatus();return;}
-      const large=this.csvSettings.allowLarge&&(result.rowCount>1000||result.columnCount>100||result.rowCount*result.columnCount>20000);
+      const large=result.rowCount>1000||result.columnCount>100||result.rowCount*result.columnCount>20000;
       this._filterHiddenRows=filteredCsvRows(result,this.csvSettings.filter,this.csvSettings.header);
       if(this.csvSettings.filter)this.status.textContent+=tr(` · 絞り込み中（${result.rowCount-this._filterHiddenRows.size}行表示）`,` · filtered (${result.rowCount-this._filterHiddenRows.size} rows shown)`);
       const hiddenRows=new Set([...this.view.hiddenRows,...this._filterHiddenRows]),hiddenColumns=new Set(this.view.hiddenColumns),headerRows=this.csvSettings.header?1:0;
