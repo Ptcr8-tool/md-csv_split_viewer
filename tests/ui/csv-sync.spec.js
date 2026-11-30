@@ -45,7 +45,7 @@ test('CSV caret and grid clicks highlight linked rows without scrolling the othe
 });
 
 test('CSV source scroll follows pages while keeping frozen and hidden rows',async({page})=>{
-  const text=Array.from({length:1101},(_,i)=>`record${String(i).padStart(4,'0')},value`).join('\n');await open(page,'paged.csv',text);await page.getByRole('button',{name:'表示する',exact:true}).click();
+  const text=Array.from({length:1101},(_,i)=>`record${String(i).padStart(4,'0')},value${',x'.repeat(8)}`).join('\n');await open(page,'paged.csv',text);await page.getByRole('button',{name:'表示する',exact:true}).click();
   await page.getByRole('button',{name:'次の行',exact:true}).click();await expect.poll(()=>sourceTop(page)).toBeGreaterThan(1000);await page.getByRole('button',{name:'前の行',exact:true}).click();await expect.poll(()=>sourceTop(page)).toBeLessThan(500);
   await page.locator('#text-preview [data-select-row="10"]').click();await page.getByRole('button',{name:'選択を非表示',exact:true}).click();
   await page.getByRole('button',{name:'表示設定',exact:true}).click();const dialog=page.getByRole('dialog',{name:'CSVの表示設定',exact:true});await dialog.locator('#csv-freeze-rows').fill('2');await dialog.getByRole('button',{name:'適用',exact:true}).click();

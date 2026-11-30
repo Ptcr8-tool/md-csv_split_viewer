@@ -92,7 +92,7 @@ test('view settings can show all rows and return to a limited window', async ({ 
 });
 
 test('the first large-table prompt can open every row with one action', async ({ page }) => {
-  const largeText = ['Name,Value', ...Array.from({ length: 1100 }, (_, index) => `row${index + 1},value`)].join('\n');
+  const largeText = ['Name,Value' + ',extra'.repeat(8), ...Array.from({ length: 1100 }, (_, index) => `row${index + 1},value` + ',extra'.repeat(8))].join('\n');
   await page.evaluate(text => window.__mdSplit.openDocument({ name: 'large.csv', text, savedText: text, encoding: 'utf8', hasBom: false }), largeText);
   const prompt = page.getByRole('dialog', { name: '大きな表のプレビュー', exact: true });
   await expect(prompt).toBeVisible();

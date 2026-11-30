@@ -9,7 +9,7 @@ const limitFailure=(name,amount)=>new DelimitedPreviewError(currentUiLanguage()=
 export function parseDelimited(raw,options={}){
   if(typeof raw!=='string')throw new TypeError(tr('表の原文は文字列で指定してください。','Table source must be a string.'));
   const limits=Object.fromEntries(Object.entries(PREVIEW_LIMITS).map(([key,value])=>[
-    key,options.unlimited===true||options.rowLimitOnly===true&&key!=='maxRows'?Infinity:limited(options[key],value)
+    key,options.unlimited===true?Infinity:options.previewCellLimit===true?(key==='maxCells'?10000:Infinity):limited(options[key],value)
   ]));
   const delimiter=options.delimiter??',';
   if(![',','\t',';'].includes(delimiter))throw new DelimitedPreviewError(tr('区切り文字はカンマ・Tab・セミコロンから選んでください。','Choose comma, Tab, or semicolon as the delimiter.'),'delimiter');

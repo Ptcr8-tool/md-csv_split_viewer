@@ -125,7 +125,7 @@ test('CSV delimiter/header controls and TSV preview change only the view', async
 });
 
 test('oversized CSV preview reports a limit while source text remains editable', async ({page}) => {
-  const text=Array.from({length:1001},(_,i)=>'row'+i+',value').join('\n');
+  const text=Array.from({length:1001},(_,i)=>'row'+i+',value'+',x'.repeat(8)).join('\n');
   await openDocument(page, {name:'large.csv',text});
   await expect(page.getByRole('dialog',{name:'大きな表のプレビュー'})).toBeVisible();
   await page.getByRole('button',{name:'表示しない',exact:true}).click();
@@ -138,7 +138,7 @@ test('oversized CSV preview reports a limit while source text remains editable',
 });
 
 test('large CSV can be opened, paged and edited beyond the former limits', async ({page}) => {
-  const rows=Array.from({length:1001},(_,i)=>'row'+i+',value');const text=rows.join('\n');
+  const rows=Array.from({length:1001},(_,i)=>'row'+i+',value'+',x'.repeat(8));const text=rows.join('\n');
   await openDocument(page,{name:'large.csv',text});
   await page.getByRole('button',{name:'表示する',exact:true}).click();
   await expect(page.locator('#text-preview tbody tr')).toHaveCount(100);
@@ -394,12 +394,13 @@ test('CSV cell editor survives IME, guards peers and shares edits from a preview
   await input.dispatchEvent('compositionend',{data:'日本語'});await expect.poll(()=>rawText(page)).toBe('Name,Value\n日本語,1');await input.press('Tab');await child.locator('#text-preview textarea').fill('2');await expect.poll(()=>rawText(page)).toBe('Name,Value\n日本語,2');await child.locator('#text-preview textarea').press('Enter');await page.bringToFront();await sourceSelection(page,0);await page.keyboard.insertText('X');await expect.poll(()=>rawText(child)).toContain('XName');
 });
 
-test('CSV preview accepts 1000 logical rows even with large cells and over 20000 values',async({page})=>{
-  const header=Array.from({length:22},(_,i)=>'col'+i).join(',');
+
+test('CSV preview opens exactly 10000 cells with no warning, including quoted line breaks',async({page})=>{
+  const header=Array.from({length:10},(_,i)=>'col'+i).join(',');
   const long='x'.repeat(1024*1024+1);
-  const rows=Array.from({length:999},(_,i)=>[i===0?'"first\r\nsecond"':i===1?long:'row'+i,...Array(21).fill('v')].join(','));
+  const rows=Array.from({length:999},(_,i)=>[i===0?'"first\r\nsecond"':i===1?long:'row'+i,...Array(9).fill('v')].join(','));
   const text=[header,...rows].join('\r\n')+'\r\n';
-  await openDocument(page,{name:'thousand.csv',text});
+  await openDocument(page,{name:'ten-thousand-cells.csv',text});
   await expect(page.getByRole('dialog',{name:'大きな表のプレビュー'})).toHaveCount(0);
   await expect(page.locator('#text-preview tbody tr')).toHaveCount(100);
   await expect(page.locator('#text-preview tbody tr').first().locator('td').first()).toHaveText('first\r\nsecond');
@@ -407,10 +408,18 @@ test('CSV preview accepts 1000 logical rows even with large cells and over 20000
   expect(await rawText(page)).toBe(text);
 });
 
-test('the large CSV prompt starts after 1000 records including the header',async({page})=>{
-  const rows=Array.from({length:1000},(_,i)=>i===0?'"one\r\ntwo",value':'row'+i+',value');
-  const text=['Header,Value',...rows].join('\r\n')+'\r\n';
-  await openDocument(page,{name:'thousand-one.csv',text});
+test('CSV opens over 1000 rows when the total is at most 10000 cells',async({page})=>{
+  const text=Array.from({length:5000},(_,i)=>'row'+i+',value').join('\n');
+  await openDocument(page,{name:'five-thousand-rows.csv',text});
+  await expect(page.getByRole('dialog',{name:'大きな表のプレビュー'})).toHaveCount(0);
+  await expect(page.locator('#text-preview tbody tr')).toHaveCount(100);
+  await expect(page.locator('#text-preview .text-preview-status')).toContainText('5,000行');
+  expect(await rawText(page)).toBe(text);
+});
+
+test('the large CSV prompt appears above 10000 displayed cells',async({page})=>{
+  const text=Array(5001).fill('value,other').join('\r\n')+'\r\n';
+  await openDocument(page,{name:'over-ten-thousand-cells.csv',text});
   await expect(page.getByRole('dialog',{name:'大きな表のプレビュー'})).toBeVisible();
   await page.getByRole('button',{name:'表示する',exact:true}).click();
   await expect(page.locator('#text-preview tbody tr')).toHaveCount(100);
