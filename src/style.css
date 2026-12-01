@@ -21,6 +21,10 @@ dialog{width:465px;max-width:90vw;max-height:85vh;border:1px solid var(--line);b
   box-shadow:inset 0 1px var(--search-match-edge),inset 0 -1px var(--search-match-edge);
 }
 .cm-content .cm-search-match *{color:var(--search-match-text)}
+/* CodeMirror makes the native selection background transparent. Its foreground
+   still needs the search color while the matched text is selected. */
+.cm-content .cm-search-match::selection,
+.cm-content .cm-search-match *::selection{color:var(--search-match-text)}
 #preview.search-match-active::selection,
 #preview.search-match-active *::selection,
 ::highlight(mdsplit-markdown-search-match),
