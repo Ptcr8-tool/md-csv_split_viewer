@@ -19,6 +19,11 @@ internal static class Program
         {
             if(args.Contains("--context-menu-enable")){ContextMenuRegistration.Set(true);return;}
             if(args.Contains("--context-menu-disable")){ContextMenuRegistration.Set(false);return;}
+            if (args.Length == 1 && args[0] == "--restore-batch-associations")
+            {
+                Environment.ExitCode = BatchAssociationRepair.Restore().Length == 0 ? 0 : 2;
+                return;
+            }
             if (args.Contains("--register-only")||args.Contains("--register-quiet")) { Storage.RegisterAssociation(); try { ContextMenuRegistration.MigrateLegacy(); } catch (Exception ex) { Storage.Log(ex); } if(!args.Contains("--register-quiet"))MessageBox.Show(UiLanguage.T("対応ファイルの候補にMD-CSV Split Editorを登録しました。既定のアプリはWindowsの設定で拡張子ごとに選んでください。", "MD-CSV Split Editor was registered as an app candidate for supported files. Choose default apps by file extension in Windows settings."), AppInfo.Title); return; }
             if(args.Contains("--unregister-quiet")){Maintenance.Unregister();return;}
             if(args.Contains("--repair")){Maintenance.Repair();return;}

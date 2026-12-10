@@ -587,7 +587,7 @@ async function newDocumentWithOptions(folderToken){
   else newDocument({name,encoding:options.encoding,hasBom:defaultBom(options.encoding)});
 }
 
-async function help(){const {showHelp}=await import('./help.js');return showHelp(dialog,guard(()=>updates.check(true)),guard(openWelcome));}
+async function help(){const {showHelp}=await import('./help.js');return showHelp(dialog,guard(()=>updates.check(true)),guard(openWelcome),guard(openLink));}
 const splitMarkers=new DiscordSplitPreview($('#preview'),rich,()=>({enabled:showChunks&&md()&&mode==='discord',doc:current(),limit:settings.limit,panel:splitPanel}));
 const splitSourceMarkers=new DiscordSplitSource($('#source'),()=>({enabled:showChunks&&fileKind(current())==='text',doc:current(),limit:settings.limit,panel:splitPanel,editor:cm}));
 const splitPanel=new DiscordSplitPanel($('#chunks'),{copy:copyText,notify,onRender:()=>{splitMarkers.render();splitSourceMarkers.schedule();}});

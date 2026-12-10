@@ -445,7 +445,8 @@ internal static class Storage
             if (parentEmpty) Registry.CurrentUser.DeleteSubKey(parentPath, false);
         }
     }
-    internal static void NotifyAssociationsChanged() => SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+    internal static void NotifyAssociationsChanged(bool wait = false) =>
+        SHChangeNotify(0x08000000, wait ? 0x1000u : 0, IntPtr.Zero, IntPtr.Zero);
     [DllImport("shell32.dll")] private static extern void SHChangeNotify(uint eventId, uint flags, IntPtr item1, IntPtr item2);
 }
 
