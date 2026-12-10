@@ -123,14 +123,25 @@ function Invoke-CheckedProcess([string] $File, [string[]] $ProcessArguments, [in
 function Assert-File([string] $Path, [string] $Description) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing: $Description" }
 }
-function Assert-BatchExecution([string] $BatchPath, [string] $MarkerPath) {
+function Assert-BatchExecution([string] $BatchPath, [string] $MarkerPath, [switch] $FreshShell) {
     if (Test-Path -LiteralPath $MarkerPath) { Remove-Item -LiteralPath $MarkerPath -Force }
     # This fixture exists only in the unique, disposable RUNNER_TEMP folder.
     # ShellExecute, unlike `cmd /c`, exercises the actual .bat association.
-    Start-Process -FilePath $BatchPath -WorkingDirectory $testRoot | Out-Null
+    if ($FreshShell) {
+        # A new caller gets the current association rather than reusing the test
+        # process's ShellExecute state from the intentionally broken fixture.
+        $quotedBatch = $BatchPath.Replace("'", "''")
+        $quotedDirectory = $testRoot.Replace("'", "''")
+        $command = "Start-Process -FilePath '$quotedBatch' -WorkingDirectory '$quotedDirectory' -ErrorAction Stop"
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+        Start-Process -FilePath $powershell -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -WindowStyle Hidden | Out-Null
+    } else {
+        Start-Process -FilePath $BatchPath -WorkingDirectory $testRoot | Out-Null
+    }
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     while (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
-    if (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf) -or [IO.File]::ReadAllText($MarkerPath).Trim() -ne 'MD_SPLIT_BATCH_FIXTURE') { throw 'The synthetic batch file did not execute through its Windows association.' }
+    if (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf) -or [IO.File]::ReadAllText($MarkerPath).Trim() -ne 'MD_SPLIT_BATCH_FIXTURE') { throw "The synthetic batch file $BatchPath did not execute through its Windows association." }
 }
 Add-Type -TypeDefinition @'
 using System;
@@ -536,6 +547,7 @@ try {
     }
     $legacyMarkdownCommand = Get-ClassDefault 'MD.Split.Markdown\shell\open\command'
     $foreignCommand = '"' + (Join-Path ([Environment]::SystemDirectory) 'notepad.exe') + '" "%1"'
+    $foreignCmdProgId = $otherProgId + '.Cmd'
     $editorCommand = '"' + $app + '" "%1"'
     $choicePath = 'Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.cmd\UserChoice'
     $seededChoice = $false
@@ -572,18 +584,23 @@ try {
         Assert-BatchExecution $cmdFixture $batchMarker
 
         Set-ClassDefault '.bat' 'Applications\MD-Split.exe'
-        Set-ClassDefault '.cmd' $otherProgId
-        Set-ClassDefault "$otherProgId\shell\open\command" $foreignCommand
+        Write-Output 'Checking explicit recovery of the BAT application alias.'
+        Invoke-CheckedProcess $app @('--restore-batch-associations') -TimeoutSeconds 60
+        Assert-BatchExecution $batchFixture $batchMarker -FreshShell
+
+        Set-ClassDefault '.bat' 'Applications\MD-Split.exe'
+        Set-ClassDefault '.cmd' $foreignCmdProgId
+        Set-ClassDefault "$foreignCmdProgId\shell\open\command" $foreignCommand
         Write-Output 'Checking explicit recovery alongside a separate CMD association.'
         Invoke-CheckedProcess $app @('--restore-batch-associations') -TimeoutSeconds 60 -ExpectedExitCode 2
-        if ((Get-ClassDefault '.bat') -notin @($null, 'batfile') -or (Get-ClassDefault '.cmd') -ne $otherProgId -or
-            (Get-ClassDefault "$otherProgId\shell\open\command") -ne $foreignCommand) {
+        if ((Get-ClassDefault '.bat') -notin @($null, 'batfile') -or (Get-ClassDefault '.cmd') -ne $foreignCmdProgId -or
+            (Get-ClassDefault "$foreignCmdProgId\shell\open\command") -ne $foreignCommand) {
             throw 'Batch default recovery did not repair the owned association while preserving the foreign handler.'
         }
-        Assert-BatchExecution $batchFixture $batchMarker
+        Assert-BatchExecution $batchFixture $batchMarker -FreshShell
     } finally {
         foreach ($class in $batchDefaults.Keys) { Set-ClassDefault $class $batchDefaults[$class] }
-        [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\Classes\' + $otherProgId, $false)
+        [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\Classes\' + $foreignCmdProgId, $false)
         [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\Classes\MD.Split.File.cmd', $false)
         if ($seededChoice -and (UserChoiceSnapshot '.cmd') -ne '<absent>') {
             [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($choicePath, $false)

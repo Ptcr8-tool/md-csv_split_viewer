@@ -45,7 +45,9 @@ internal static class BatchAssociationRepair
             }
         }
 
-        Storage.NotifyAssociationsChanged();
+        // Begin notifying the Shell before returning without waiting for every
+        // listener to finish on the caller's thread.
+        Storage.NotifyAssociationsChanged(beginDelivery: true);
         foreach (var target in targets)
         {
             var type = QueryAssociation(AssocStrProgId, target.Extension);
