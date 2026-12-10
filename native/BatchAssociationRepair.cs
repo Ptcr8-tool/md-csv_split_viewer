@@ -13,6 +13,7 @@ internal static class BatchAssociationRepair
     private const string OpenCommand = @"\shell\open\command";
     private const string StandardCommand = "\"%1\" %*";
     private const uint AssocStrCommand = 1;
+    private const uint AssocStrDropTarget = 17;
     private const uint AssocStrDelegateExecute = 18;
     private const uint AssocStrProgId = 20;
 
@@ -26,8 +27,10 @@ internal static class BatchAssociationRepair
         {
             try
             {
-                if (!Same(ReadDefault(Registry.LocalMachine, Classes + type.Class + OpenCommand)?.Trim(), StandardCommand) ||
-                    !Same(ReadDefault(Registry.LocalMachine, Classes + type.Extension), type.Class) ||
+                var machine = Registry.LocalMachine;
+                if (!Same(ReadDefault(machine, Classes + type.Extension), type.Class) ||
+                    !TryReadOpenCommand(machine, Classes + type.Class, out var command) ||
+                    !Same(command?.Trim(), StandardCommand) ||
                     !WithdrawOverrides(type.Extension, type.Class, appCommand))
                 {
                     remaining.Add(type.Extension);
@@ -48,6 +51,7 @@ internal static class BatchAssociationRepair
             var type = QueryAssociation(AssocStrProgId, target.Extension);
             if (!string.IsNullOrEmpty(type) && !Same(type, target.Class) ||
                 !Same(QueryAssociation(AssocStrCommand, target.Extension)?.Trim(), StandardCommand) ||
+                !string.IsNullOrEmpty(QueryAssociation(AssocStrDropTarget, target.Extension)) ||
                 !string.IsNullOrEmpty(QueryAssociation(AssocStrDelegateExecute, target.Extension)))
                 remaining.Add(target.Extension);
         }
@@ -66,21 +70,12 @@ internal static class BatchAssociationRepair
         using (var key = user.OpenSubKey(choicePath))
             selected = key?.GetValue("ProgId") as string;
         var extensionDefault = ReadDefault(user, extensionPath);
-        var defaultVerb = ReadDefault(user, classPath + @"\shell");
-        string? classCommand;
-        using (var command = user.OpenSubKey(commandPath))
-        {
-            if (command?.GetValue("DelegateExecute") is not null) return false;
-            classCommand = command?.GetValue(null) as string;
-        }
-        using (var dropTarget = user.OpenSubKey(classPath + @"\shell\open\DropTarget"))
-            if (dropTarget is not null) return false;
 
         // Withdraw only MD-Split overrides when the fallbacks point to the batch
         // class. Leave other applications' choices and commands in place.
         if (selected is not null && !Same(selected, standardClass) && !Owned(extension, selected) ||
             extensionDefault is not null && !Same(extensionDefault, standardClass) && !Owned(extension, extensionDefault) ||
-            !string.IsNullOrEmpty(defaultVerb) && !Same(defaultVerb, "open") ||
+            !TryReadOpenCommand(user, classPath, out var classCommand) ||
             classCommand is not null && !Same(classCommand.Trim(), StandardCommand) && !Same(classCommand, appCommand))
             return false;
 
@@ -96,6 +91,18 @@ internal static class BatchAssociationRepair
         }
         if (Owned(extension, extensionDefault)) RemoveDefault(user, extensionPath, extensionDefault!);
         if (Same(classCommand, appCommand)) RemoveDefault(user, commandPath, appCommand);
+        return true;
+    }
+
+    private static bool TryReadOpenCommand(RegistryKey root, string classPath, out string? value)
+    {
+        value = null;
+        var verb = ReadDefault(root, classPath + @"\shell");
+        if (!string.IsNullOrEmpty(verb) && !Same(verb, "open")) return false;
+        using var dropTarget = root.OpenSubKey(classPath + @"\shell\open\DropTarget");
+        using var command = root.OpenSubKey(classPath + OpenCommand);
+        if (dropTarget is not null || command?.GetValue("DelegateExecute") is not null) return false;
+        value = command?.GetValue(null) as string;
         return true;
     }
 
