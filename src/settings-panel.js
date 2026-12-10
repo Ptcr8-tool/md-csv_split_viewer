@@ -5,6 +5,7 @@ import {normalizeFileTypeSettings,presentationCapabilities,presentationTypes} fr
 import {supportedTextExtensions} from './file-types.js';
 import {isDesktop} from './bridge.js';
 import {currentUiLanguage,translateControls} from './i18n.js';
+const tr=(ja,en)=>currentUiLanguage()==='en'?en:ja;
 
 const palettes=[['black','黒（標準）'],['green','緑'],['red','赤'],['blue','青'],['parchment','羊皮紙'],['parchment-texture','羊皮紙＋質感']];
 const brightness=[
@@ -58,6 +59,11 @@ const formMarkup=`
   <p class="muted">ファイルをダブルクリックして開くアプリは、Windowsの画面で種類ごとに選びます。Windowsの仕組みにより、このアプリから複数の種類を一括で既定に変更することはできません。</p>
   <button type="button" class="secondary" id="register-app">Windowsの既定アプリ設定を開く</button>
   <p class="muted">Windowsの画面に表示される一覧から、.md、.csv、.txt、.html など必要な種類を設定してください。このアプリの一覧が開かない場合は、MD-CSV Split Editor を検索して選んでください。</p>
+  <div id="batch-association-repair" hidden>
+    <button type="button" class="secondary" id="restore-batch-associations">.bat・.cmd をコマンドプロンプトに戻す</button>
+    <p class="muted" id="batch-association-status" role="status" hidden></p>
+    <button type="button" class="secondary" id="batch-default-apps" hidden>Windowsで .bat・.cmd の設定を確認</button>
+  </div>
   <details><summary>対応する拡張子を表示（${supportedTextExtensions.length}種類）</summary><p class="muted">${supportedTextExtensions.join('、')}</p></details>
 </section>
 <section class="settings-section" id="context-menu-settings" hidden><h3>エクスプローラー</h3>
@@ -162,6 +168,21 @@ export async function showSettings(api){
       }
       $('#register-app').onclick=api.guard(async()=>{await api.host('association.register');api.notify('Windowsの画面でファイルの種類ごとに既定アプリを選んでください。');});
       if(isDesktop){
+        $('#batch-association-repair').hidden=false;
+        const restoreBatch=$('#restore-batch-associations'),batchStatus=$('#batch-association-status'),batchSettings=$('#batch-default-apps');
+        restoreBatch.onclick=api.guard(async()=>{
+          restoreBatch.disabled=true;
+          try{
+            const remaining=await api.host('association.restoreBatch');
+            if(remaining===null)return;
+            batchStatus.textContent=remaining.length?
+              remaining.join('、')+' — '+tr('コマンドプロンプトへの復元を確認できません。Windowsの既定のアプリで確認してください。','Windows did not confirm the standard command association. Check Default apps in Windows.'):
+              tr('.bat・.cmd はコマンドプロンプトで実行する設定です。','.bat and .cmd use the standard Windows command association.');
+            batchStatus.hidden=false;
+            batchSettings.hidden=remaining.length===0;
+          }finally{restoreBatch.disabled=false;}
+        });
+        batchSettings.onclick=api.guard(()=>api.host('association.openBatchSettings'));
         $('#context-menu-settings').hidden=false;
         const control=$('#setting-context-menu'),status=$('#context-menu-status');
         const refresh=async()=>{

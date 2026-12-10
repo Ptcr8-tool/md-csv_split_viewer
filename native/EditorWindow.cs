@@ -454,6 +454,15 @@ internal sealed class EditorWindow : Form
                 return false;
             case "shell.open": var url = args.GetProperty("url").GetString()!; if(!SafeLinks.IsBrowserUrl(url))throw new IOException(UiLanguage.T("このリンクは開けません。", "This link cannot be opened.")); Process.Start(new ProcessStartInfo(url){UseShellExecute=true}); return true;
             case "association.register": Storage.RegisterAssociation(); Process.Start(new ProcessStartInfo(Storage.CurrentDefaultAppsSettingsUri()){UseShellExecute=true}); return true;
+            case "association.restoreBatch":
+                var confirmed = MessageBox.Show(this,
+                    UiLanguage.T("このアプリが残した .bat と .cmd の関連付けを解除します。修復すると、ダブルクリックでコマンドファイルが実行されます。続けますか？",
+                        "Remove this app’s old associations for .bat and .cmd? After repair, double-clicking a command file will run it."),
+                    AppInfo.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                return confirmed == DialogResult.Yes ? BatchAssociationRepair.Restore() : null;
+            case "association.openBatchSettings":
+                Process.Start(new ProcessStartInfo(BatchAssociationRepair.DefaultAppsUri) { UseShellExecute = true });
+                return true;
             case "context-menu.status": return ContextMenuRegistration.Status();
             case "context-menu.set": return ContextMenuRegistration.Set(args.GetProperty("enabled").GetBoolean());
             case "window.close":
