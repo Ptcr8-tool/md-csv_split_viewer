@@ -45,7 +45,7 @@ internal static class BatchAssociationRepair
             }
         }
 
-        Storage.NotifyAssociationsChanged(wait: true);
+        Storage.NotifyAssociationsChanged();
         foreach (var target in targets)
         {
             var type = QueryAssociation(AssocStrProgId, target.Extension);

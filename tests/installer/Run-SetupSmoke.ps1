@@ -555,7 +555,8 @@ try {
             $seededChoice = $true
             try { $choice.SetValue('ProgId', 'MD.Split.File.cmd') } finally { $choice.Dispose() }
         }
-        Invoke-CheckedProcess $app @('--restore-batch-associations')
+        Write-Output 'Checking explicit recovery of legacy BAT and CMD defaults.'
+        Invoke-CheckedProcess $app @('--restore-batch-associations') -TimeoutSeconds 60
         if ((Get-ClassDefault '.bat') -notin @($null, 'batfile') -or (Get-ClassDefault '.cmd') -notin @($null, 'cmdfile') -or
             (Get-ClassDefault 'batfile\shell\open\command') -eq $editorCommand) {
             throw 'Explicit recovery left an editor-owned batch default or execution command.'
@@ -573,7 +574,8 @@ try {
         Set-ClassDefault '.bat' 'Applications\MD-Split.exe'
         Set-ClassDefault '.cmd' $otherProgId
         Set-ClassDefault "$otherProgId\shell\open\command" $foreignCommand
-        Invoke-CheckedProcess $app @('--restore-batch-associations') -ExpectedExitCode 2
+        Write-Output 'Checking explicit recovery alongside a separate CMD association.'
+        Invoke-CheckedProcess $app @('--restore-batch-associations') -TimeoutSeconds 60 -ExpectedExitCode 2
         if ((Get-ClassDefault '.bat') -notin @($null, 'batfile') -or (Get-ClassDefault '.cmd') -ne $otherProgId -or
             (Get-ClassDefault "$otherProgId\shell\open\command") -ne $foreignCommand) {
             throw 'Batch default recovery did not repair the owned association while preserving the foreign handler.'
@@ -587,7 +589,7 @@ try {
             [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($choicePath, $false)
         }
     }
-    Invoke-CheckedProcess $app @('--restore-batch-associations')
+    Invoke-CheckedProcess $app @('--restore-batch-associations') -TimeoutSeconds 60
     if ((UserChoiceSnapshot '.bat') -ne $initialUserChoices['.bat'] -or (UserChoiceSnapshot '.cmd') -ne $initialUserChoices['.cmd']) {
         throw 'Repeated batch default recovery changed an existing Windows choice.'
     }
