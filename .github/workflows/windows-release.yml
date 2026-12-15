@@ -98,6 +98,15 @@ jobs:
           Invoke-WebRequest -Uri 'https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/download/v1.1.1/MD-Split-1.1.1-Setup.exe.sigstore.json' -OutFile $oldProof -MaximumRetryCount 5 -RetryIntervalSec 10
           if ((Get-FileHash -LiteralPath $oldProof -Algorithm SHA256).Hash.ToLowerInvariant() -cne '4881c771198e95bef0621d7c745e149c307dd5fd35c04499922369b43771e1ad') { throw 'Published v1.1.1 proof hash mismatch.' }
           & ./tests/installer/Run-PreviousUpdater.ps1 -OldSetup $old -OldVersion '1.1.1' -CandidateSetup $old -CandidateProof $oldProof -CandidateVersion '1.1.1' -AssumeOlderForTest
+      - name: Verify the shipped v1.1.4 updater against its published proof
+        shell: pwsh
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP 'MD-Split-1.1.4-Setup.exe'
+          $oldProof = "$old.sigstore.json"
+          Invoke-WebRequest -Uri 'https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/download/v1.1.4/MD-Split-1.1.4-Setup.exe' -OutFile $old -MaximumRetryCount 5 -RetryIntervalSec 10
+          Invoke-WebRequest -Uri 'https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/download/v1.1.4/MD-Split-1.1.4-Setup.exe.sigstore.json' -OutFile $oldProof -MaximumRetryCount 5 -RetryIntervalSec 10
+          if ((Get-FileHash -LiteralPath $oldProof -Algorithm SHA256).Hash.ToLowerInvariant() -cne '88791a891af9511fb985d9043c3a858e8353b4d207b65d6c71369236ce942195') { throw 'Published v1.1.4 proof hash mismatch.' }
+          & ./tests/installer/Run-PreviousUpdater.ps1 -OldSetup $old -OldVersion '1.1.4' -CandidateSetup $old -CandidateProof $oldProof -CandidateVersion '1.1.4' -AssumeOlderForTest
 
   build:
     if: github.repository == 'Ptcr8-tool/md-csv_split_viewer' && github.repository_id == '1440570920' && github.ref_type == 'tag'
@@ -216,6 +225,17 @@ jobs:
         env:
           SETUP_NAME: ${{ steps.identity.outputs.setup }}
         run: ./tests/installer/Run-UpgradeV102Smoke.ps1 -OldSetup (Join-Path $env:RUNNER_TEMP 'MD-Split-1.1.1-Setup.exe') -OldVersion '1.1.1' -NewSetup "release/$env:SETUP_NAME"
+      - name: Download and verify v1.1.4
+        shell: pwsh
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP 'MD-Split-1.1.4-Setup.exe'
+          Invoke-WebRequest -Uri 'https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/download/v1.1.4/MD-Split-1.1.4-Setup.exe' -OutFile $old -MaximumRetryCount 5 -RetryIntervalSec 10
+          if ((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'b94f926dec0212dccbec7643faa7504395c436e37d86c7f4cd3b94b8903a8e3f') { throw 'Published v1.1.4 setup hash mismatch.' }
+      - name: Verify upgrade and data preservation from v1.1.4
+        shell: powershell
+        env:
+          SETUP_NAME: ${{ steps.identity.outputs.setup }}
+        run: ./tests/installer/Run-UpgradeV102Smoke.ps1 -OldSetup (Join-Path $env:RUNNER_TEMP 'MD-Split-1.1.4-Setup.exe') -OldVersion '1.1.4' -NewSetup "release/$env:SETUP_NAME"
       - name: Verify CSV clipboard in WebView2
         shell: powershell
         run: ./tests/installer/Run-CsvClipboardWebView2.ps1 -Payload 'release/MD-Split'
@@ -362,6 +382,15 @@ jobs:
           $old = Join-Path $env:RUNNER_TEMP 'MD-Split-1.1.1-Setup.exe'
           Invoke-WebRequest -Uri 'https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/download/v1.1.1/MD-Split-1.1.1-Setup.exe' -OutFile $old -MaximumRetryCount 5 -RetryIntervalSec 10
           & ./tests/installer/Run-PreviousUpdater.ps1 -OldSetup $old -OldVersion '1.1.1' -CandidateSetup "release-input/release/$env:SETUP_NAME" -CandidateProof "release-input/release/$env:SETUP_NAME.sigstore.json" -CandidateVersion $env:VERSION
+      - name: Verify candidate with the shipped v1.1.4 updater
+        shell: pwsh
+        env:
+          SETUP_NAME: ${{ needs.build.outputs.setup }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP 'MD-Split-1.1.4-Setup.exe'
+          Invoke-WebRequest -Uri 'https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/download/v1.1.4/MD-Split-1.1.4-Setup.exe' -OutFile $old -MaximumRetryCount 5 -RetryIntervalSec 10
+          & ./tests/installer/Run-PreviousUpdater.ps1 -OldSetup $old -OldVersion '1.1.4' -CandidateSetup "release-input/release/$env:SETUP_NAME" -CandidateProof "release-input/release/$env:SETUP_NAME.sigstore.json" -CandidateVersion $env:VERSION
       - name: Store verified attestation
         id: artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

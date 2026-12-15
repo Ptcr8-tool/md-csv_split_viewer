@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import {readFileSync} from 'node:fs';
 import {settleScroll} from './scroll-test-helpers.js';
 test.beforeEach(async({page})=>{
   const failures=[];
@@ -53,6 +54,23 @@ test('help explains Discord copying, unsupported features, diagrams and update o
 async function mockedDesktop(page,available=false,options={}){
   await page.addInitScript(({available,options})=>{const listeners=[];window._calls=[];window._emit=event=>listeners.forEach(fn=>fn({data:event}));window.chrome=window.chrome||{};window.chrome.webview={addEventListener(name,fn){if(name==='message')listeners.push(fn);},postMessage(message){window._calls.push(message);const reply=result=>setTimeout(()=>window._emit({replyTo:message.id,result}),0);const reject=error=>setTimeout(()=>window._emit({replyTo:message.id,error}),0);switch(message.method){case 'bootstrap':reply({settings:{updateCheckDays:options.startup?0:-1},documents:[{id:'11111111-1111-4111-8111-111111111111',path:'C:\\notes\\note.md',name:'note.md',text:'[name](https://example.com/path)\n\nhttps://example.com/plain',savedText:'[name](https://example.com/path)\n\nhttps://example.com/plain',encoding:'utf8'}]});break;case 'recent.list':reply([{id:'safe-id',name:'recent.md',path:'C:\\notes\\recent.md',exists:true},{id:'missing',name:'missing.md',path:'C:\\missing.md',exists:false}]);break;case 'recent.open':window._emit({type:'files-opened',documents:[{id:'22222222-2222-4222-8222-222222222222',path:'C:\\notes\\recent.md',name:'recent.md',text:'recent content',savedText:'recent content',encoding:'utf8'}]});reply(true);break;case 'file.save':if(window._holdSave){window._saveReply=reply;window._saveRequest=message.args;break;}reply(true);break;case 'update.check':if(options.holdCheck||window._holdCheck){window._checkReply=reply;window._checkReject=reject;break;}if(options.checkError){reject(options.checkError);break;}reply(Object.hasOwn(options,'checkResult')?options.checkResult:{available,status:options.status||'current',version:'1.1.0',bytes:12345678,notes:'<img src=x onerror=alert(1)> release notes'});break;case 'update.download':if(window._holdDownload){window._downloadReply=reply;window._downloadReject=reject;break;}window._emit({type:'update-progress',percent:80});reply(true);break;case 'update.prepare':window._emit({type:'update-close-request',session:'test-session'});if(options.prepareError)reject(options.prepareError);else reply(true);break;default:reply(true);}}};},{available,options});await page.reload();await page.waitForFunction(()=>window.__mdSplit);
 }
+test('help opens a public bug report draft with the app version and platform',async({page})=>{
+  await mockedDesktop(page);
+  await page.getByRole('button',{name:'使い方とショートカット',exact:true}).click();
+  await page.getByRole('button',{name:'バグを報告',exact:true}).click();
+  await expect(page.locator('#help-topic')).toContainText('GitHubで投稿した報告は公開されます。');
+  await page.getByRole('button',{name:'GitHubで報告の下書きを開く',exact:true}).click();
+
+  const opened=await page.evaluate(()=>window._calls.filter(call=>call.method==='shell.open').map(call=>call.args.url));
+  expect(opened).toHaveLength(1);
+  const draft=new URL(opened[0]);
+  expect(draft.origin+draft.pathname).toBe('https://github.com/Ptcr8-tool/md-csv_split_viewer/issues/new');
+  const {version}=JSON.parse(readFileSync(new URL('../../package.json',import.meta.url),'utf8'));
+  expect([...draft.searchParams.entries()]).toEqual([[
+    'body',
+    '## 起きたこと\n\n## 再現手順\n\n## 期待した動作\n\n## 利用環境\n\n- MD-CSV Split Editor '+version+'\n- Windows\n'
+  ]]);
+});
 test('recent files use retained ids, disable missing paths and open normally',async({page})=>{
   await mockedDesktop(page);await page.getByRole('button',{name:'最近開いたファイル',exact:true}).click();await expect(page.locator('.recent-file')).toHaveCount(2);await expect(page.locator('.recent-file').last()).toBeDisabled();await page.locator('.recent-file').first().click();await expect.poll(()=>getText(page)).toBe('recent content');expect(await page.evaluate(()=>window._calls.find(c=>c.method==='recent.open').args)).toEqual({id:'safe-id'});
 });

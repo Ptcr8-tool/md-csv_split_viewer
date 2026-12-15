@@ -1,5 +1,7 @@
 import {APP_TITLE} from './brand.js';
+import {isDesktop} from './bridge.js';
 import {currentUiLanguage} from './i18n.js';
+import {version as appVersion} from '../package.json';
 const topics=[
   ['基本操作',`<p>上部のフォルダーアイコン、またはCtrl+Oで開く画面を表示し、ファイルを選びます。ウィンドウ内のヘッダーやタブの上へファイルをドラッグ＆ドロップしても開けます。Markdownでは左が原文、右が展開した文章です。どちらでも入力でき、変更はもう一方へすぐ反映されます。ツールバーは最後に操作した側の選択範囲に適用します。テキスト・HTML・CSVは、種類に合う表示で開きます。</p><h3>ファイルメニューと折りたたみ</h3><p>上部の「ファイル」は「新規・開く」「保存」「タブ」に分かれています。「新規作成…」では種類と文字コードを選べ、「もっと見る」からYAML（.yml）やソースコードなども選択できます。上部の＋とCtrl+Nは、隣の種類を使ってすぐに新規作成します。すべてのタブを閉じる場合、未保存の文書を一つずつ確認し、キャンセルするとタブを開いたままにします。</p><p>操作・書式・タブの領域は、それぞれ右端のボタンで折りたためます。折りたたんだ場所の右端に残る小さな引き出し（☷›）を押すと、その領域を開き直せます。</p><h3>表示を選ぶ</h3><p>上部に並ぶ3つの表示トグルで「左右分割」「原文のみ」「展開のみ」を直接選べます。通常はそのファイル種類で最後に選んだ表示を、同じ種類の次の文書や次回起動へ引き継ぎます。設定画面の「設定するファイル種類」でMarkdown・CSV・TSV・HTMLを選べます。いま開いている種類以外も設定でき、「適用」で保存します。見出しナビはMarkdown・HTML、左右連動はMarkdown・CSV・TSVで利用でき、対応する種類ごとにオン・オフを記憶します。設定の「編集画面の既定」で固定の表示を選ぶと、その指定を優先します。上部で一時的に切り替えても、固定の既定は変わりません。各タブの表示は個別に保ち、TXTなどは原文のみで開きます。</p><h3>明るさを選ぶ</h3><p>上部の太陽・月・モニターのトグルで、ライト・ダーク・システムに合わせるを切り替えます。システムではWindowsの明暗に追従します。羊皮紙では明るさが固定されるため無効になり、通常の配色へ戻すと以前の選択を使います。</p><table><tr><th>操作</th><th>キー・ボタン</th></tr><tr><td>開く／保存／名前を付けて保存</td><td>Ctrl+O ／ Ctrl+S ／ Ctrl+Shift+S</td></tr><tr><td>新規／タブを閉じる</td><td>Ctrl+N ／ Ctrl+W</td></tr><tr><td>太字／斜体／リンク</td><td>Ctrl+B ／ Ctrl+I ／ Ctrl+K</td></tr><tr><td>元に戻す／やり直す</td><td>Ctrl+Z ／ Ctrl+Y</td></tr><tr><td>検索／置換／次・前を検索</td><td>Ctrl+F ／ Ctrl+H ／ F3・Shift+F3</td></tr></table><h3>保存と復元</h3><p>既存ファイルを開いて何も変更していなければ、閉じるときの保存確認は表示しません。サイズや配置などCSVの表示設定だけの変更でも、CSV本文は未保存になりません。</p><p>元ファイルへは保存ボタン・Ctrl+Sで保存します。隣のペン付き保存アイコン「名前を付けて保存」では、ファイル名・保存先を変更できます。Ctrl+Shift+Sでも開けます。復元用データは別途一時保存します。保存中に入力した続きは未保存として残ります。別名保存の最初の保存先はWindowsの「ドキュメント」です。文字化けした場合は、下部の文字コードから読み方を選んで開き直せます。詳しくは「文字コード」を参照してください。</p><p>上部の◷は「最近開いたファイル」です。履歴を消しても元ファイルは削除しません。ウィンドウ／タブの切り替えは次に開くファイルから適用します。</p><h3>終了時のタブと次回起動</h3><p>設定の「終了と次回起動」で、次回は新規ファイルで始める、終了時の全タブを開く、表示中のタブだけを開く、のいずれかを選べます。新規開始時のファイル種類も選べます。通常の×で閉じると、この設定が適用されます。上部の「ファイル」→「終了して次回の状態を選ぶ」から選ぶと、ウィンドウを閉じて次回の状態をその回だけ指定できます。保存済みの設定は変わりません。</p><p>ウィンドウを複数開いている場合は、最後に閉じたウィンドウのタブが対象です。変更があるときは、終了前に保存・破棄・キャンセルを確認します。破棄した内容は復元されません。無題タブは空の同じ名前で開きます。保存済みのファイルは次回起動時に読み直し、移動・削除などにより開けない場合は警告します。異常終了時の復旧は別の仕組みで扱います。</p>`],
   ['ファイルの種類',`<h3>新しい文書の種類を選ぶ</h3><p>上部の新規ボタンの隣にある「新規ファイルの種類」でMD・TXT・HTML・JSON・CSV・TSV・XMLを選び、新規ボタンまたはCtrl+Nを押します。別名保存の最初の保存先はWindowsの「ドキュメント」です。</p><h3>テキストファイルを開く</h3><ol><li>上部のフォルダーアイコン、またはCtrl+Oを押します。</li><li>目的のファイルを選びます。見つからない場合は、開く画面のファイルの種類を「すべてのファイル」へ切り替えてください。</li><li>ファイルの種類に合わせた画面で編集します。保存はCtrl+S、別名保存はペン付き保存アイコンまたはCtrl+Shift+Sです。</li></ol><table><tr><th>種類</th><th>使い方</th></tr><tr><td>Markdown（.md・.markdown）</td><td>原文と展開表示の両方から編集。装飾と見出し一覧を使えます。</td></tr><tr><td>テキスト・設定・コード（.txt・.json・.xml・.js・.css・.yaml・.logなど）</td><td>原文だけを編集します。Markdownの装飾ツールバーと見出し一覧は表示しません。</td></tr><tr><td>HTML（.html・.htm）</td><td>原文を編集し、右の読み取り専用プレビューとh1〜h6の見出し一覧で確認します。</td></tr><tr><td>CSV・TSV</td><td>原文と右側の表の両方から編集します。セルを選んで直接入力するか、ダブルクリックして編集できます。</td></tr></table><p>画像やexeなどのバイナリファイルを、テキストとして編集するための機能ではありません。</p><p>対応するコードは、ファイルの種類に合わせて原文を色分けします。</p><h3>原文の折り返し</h3><p>原文の上にある「原文の折り返し方法」で、折り返さない・指定桁・右端を切り替えます。Ctrl+Alt+X、Ctrl+Alt+S、Ctrl+Alt+Wでも切り替えられます。指定桁は設定画面で変更できます。半角文字の幅を基準にした表示幅で、全角文字とタブの幅はフォントや表示位置によって変わります。折り返しは表示のみで文書の改行は変わりません。</p><h3>HTMLのプレビュー</h3><p>変更は右側の表示へ反映します。修正は原文側で行ってください。プレビューではJavaScriptを実行せず、外部の画像・スタイルなども読み込みません。外部の素材に依存したWebページの見た目を、すべて再現する表示ではありません。大きなHTMLでは処理に時間やメモリが必要なため、プレビューや見出し一覧の「表示」「更新」を押して作成します。原文はそのまま編集でき、Ctrl+Sで保存できます。</p><h3>CSV・TSVの左右連動</h3><p>上部の鎖アイコンで原文と表のスクロール連動を切り替えます。鎖がつながっていると連動し、切れていると連動しません。原文をスクロールすると対応する表のレコードへ、表をスクロールすると対応する原文へ追従します。二重引用符内のセル内改行も同じレコードとして対応させます。現在の原文・セルに対応する表の行を少し明るく表示しますが、クリックで行やセルを選んだだけでは反対側をスクロールさせません。オン・オフはCSVとTSVでそれぞれ記憶します。</p><h3>CSV・TSVの表示設定と行・列操作</h3><p>行番号欄・列見出しをクリックして選択します。Ctrlで複数を追加・解除、Shiftで範囲選択できます。表の左上の全選択ボタン、または表にフォーカスしてCtrl+Aを押すと表全体を選択します。セル内を編集中のCtrl+Aは文字列選択になります。列見出しの右端や行番号の下端をドラッグするとサイズを変更できます。</p><p>列番号は見出しと一緒に表示し、「表示設定」で英字（A、B、…）または数字（1、2、…）を選べます。表の右下に選択位置を表示します。たとえば英字では「20A:28AC」、数字では「20-1:28-29」のように行と列を区切ります。飛び飛びの選択には「複数範囲」と表示します。表操作のアイコンにマウスを重ねると機能名を確認できます。</p><p>「表示設定」で列幅と行の高さをpx指定します。行の高さ0は自動です。「折り返す」で折り返しの有無を切り替え、「固定する行数」「固定する列数」で先頭から指定位置までを固定できます（最大100行・50列）。</p><p>「選択を非表示」で行・列を隠し、「非表示をすべて解除」で戻します。「行・列を削除」は原文も変更します。Ctrl+Zで元に戻せます。</p><p>横位置は左・中央・右、縦位置は上・中央・下・「画面表示に合わせる」から選べ、初期状態は「画面表示に合わせる」です。長い行の短いセルには「画面表示に合わせる」を使うと、スクロール中も内容を画面内で追いやすくなります。選択したセル・行・列へ適用し、選択がない場合は全体の初期値に適用します。</p><p>列番号の形式などの表示設定は文書を開いている間だけ保持します。必要な場合は「表示設定を保存」で、保存済み文書の隣へ「元のファイル名.mdsplit-view.json」を保存し、「表示設定を読込」で戻せます。このJSONは表示用で、CSV本文を含みません。CSVを変更した場合は行・列番号に対応する設定を見直してください。</p><h3>CSV・TSVのセル編集</h3><p>セルを選んで入力すると元の内容を置き換えます。矢印キーで別のセルへ移動し、Shift+矢印キーで選択範囲を広げられます。セルをドラッグしても範囲を選択できます。DeleteまたはBackspaceで選択中のセルの内容を消去できます。非表示の行・列（絞り込みで隠れた行を含む）は消去しません。ダブルクリックまたはF2では元の内容を編集できます。Enterで編集を終了し、Shift+Enterでセル内に改行を入れ、Tabで次のセルへ移動します。表で連続するセル・行・列を選びCtrl+Cでコピーし、貼り付け先を選んでCtrl+Vで貼り付けられます。セルの文字を編集中は、文字列のコピー・貼り付けとして動作します。変更は原文にも反映し、元の区切りや変更していないセルの書き方は保持します。原文側からも編集できます。</p><p>「区切り文字」でカンマ・タブ・セミコロンを選べます。列がうまく分かれないときに変更してください。値にカンマや改行を含める場合は、二重引用符で囲みます。値に二重引用符を含める場合は、二重引用符を2つ続けます。</p><pre><code>品目,メモ
@@ -27,14 +29,44 @@ const englishTopics=[
   ['Navigation and search',`<p>The outline lists Markdown headings and HTML h1–h6. Select an item to navigate; expand or collapse sections without deleting text. Search opens folded matches automatically. Use the link button to toggle synchronized scrolling. HTTP and HTTPS links open in the default browser by double-click or Ctrl+click.</p><h3>Regular expressions</h3><p>Use Ctrl+F or Ctrl+H and enable regular expressions. The reference lists search and replacement syntax separately; samples fill the fields without executing a replacement. Windows uses .NET and the browser uses JavaScript, so some behavior differs. Excessively complex expressions are interrupted. Replace can be undone with Ctrl+Z.</p><p>In replacement text, $1 or \\1 refers to group 1; \\r\\n inserts CRLF, \\n inserts LF and \\t inserts a tab. An empty replacement deletes matches. The sample for repeated line breaks retains the first line ending of each sequence.</p>`],
   ['Installation and updates',`<p>The offline Setup executable includes the application and runtime. Setup can create shortcuts and register file-type candidates; choose actual defaults in Windows. Upgrades preserve settings. Repair and uninstall are also available, and an older installer will not overwrite a newer version. An optional offline repair copy can be kept.</p><p>Update checks use the project's public GitHub Releases without login or an authentication token. Settings control the check interval. A download starts only when you choose to update; verification is performed before launch. Before updating, each window asks about unsaved changes and the session is preserved. You can continue editing if an update check fails.</p><p>Uninstall using Uninstall.exe or Windows installed apps to remove registrations and shortcuts. Documents you created and their adjacent .assets folders are not deleted.</p>`]
 ];
-export function showHelp(dialog,checkUpdate,openGuide){
-  const en=currentUiLanguage()==='en',available=en?englishTopics:topics;
+function bugReportUrl(en){
+  const url=new URL('https://github.com/Ptcr8-tool/md-csv_split_viewer/issues/new');
+  const environment=isDesktop?'Windows':en?'Browser':'ブラウザー版';
+  const headings=en
+    ?['What happened','Steps to reproduce','Expected result','Environment']
+    :['起きたこと','再現手順','期待した動作','利用環境'];
+  url.searchParams.set('body',[
+    '## '+headings[0],
+    '',
+    '## '+headings[1],
+    '',
+    '## '+headings[2],
+    '',
+    '## '+headings[3],
+    '',
+    '- '+APP_TITLE+' '+appVersion,
+    '- '+environment,
+    ''
+  ].join('\n'));
+  return url.href;
+}
+
+export function showHelp(dialog,checkUpdate,openGuide,openLink){
+  const en=currentUiLanguage()==='en';
+  const reportTopic=en
+    ?['Report a bug','<p>GitHub issues are public. Review the draft before posting and leave out private documents and personal information.</p><button type="button" id="help-report-bug" class="secondary">Open bug report draft on GitHub</button>']
+    :['バグを報告','<p>GitHubで投稿した報告は公開されます。内容を確認し、文書の機密情報や個人情報は伏せてください。</p><button type="button" id="help-report-bug" class="secondary">GitHubで報告の下書きを開く</button>'];
+  const available=[...(en?englishTopics:topics),reportTopic];
   const guideButton=typeof openGuide==='function'?'<button type="button" id="help-guide" class="secondary">'+(en?'Open editable guide':'編集できるガイドを開く')+'</button>':'';
   return dialog(en?'Using '+APP_TITLE:APP_TITLE+'の使い方','<div class="help-nav" id="help-nav"></div><div class="help help-section" id="help-topic"></div>'+guideButton+'<button type="button" id="help-update" class="secondary">'+(en?'Check for updates now':'今すぐ更新を確認')+'</button>',()=>{
     const body=document.querySelector('#help-topic');
     available.forEach(([title,html],i)=>{
       const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=title;
-      b.onclick=()=>{body.innerHTML=html;document.querySelectorAll('#help-nav button').forEach(n=>n.classList.toggle('selected',n===b));};
+      b.onclick=()=>{
+        body.innerHTML=html;
+        document.querySelectorAll('#help-nav button').forEach(n=>n.classList.toggle('selected',n===b));
+        body.querySelector('#help-report-bug')?.addEventListener('click',()=>openLink(bugReportUrl(en)));
+      };
       document.querySelector('#help-nav').append(b);if(i===0)b.click();
     });
     const closeThen=action=>{const modal=document.querySelector('#modal');modal.addEventListener('close',()=>action(),{once:true});modal.close('cancel');};

@@ -24,7 +24,7 @@ import { DiscordSplitPanel } from './discord-split-panel.js';
 import { DiscordSplitPreview } from './discord-split-preview.js';
 import { DiscordSplitSource } from './discord-split-source.js';
 import { host, isDesktop, onHost } from './bridge.js';
-import {languages,codePresets,codeLanguage} from './code-languages.js';
+import {languages,codePresets,codeLanguage,markdownFenceLanguage} from './code-languages.js';
 import {visibleWhitespace,applyWhitespaceStyles,refreshWhitespaceMarkers} from './whitespace.js';
 import {countLineEndings,replaceLineEndings} from './eol-tools.js';
 import {sourceWrapExtension,sourceWrapMode} from './source-wrap.js';
@@ -42,6 +42,10 @@ import './style.css';
 import './themes.css';
 import './workspace-features.css';
 
+// Let the host prepare the initial documents while the shell and its listeners
+// are constructed. A detached pane gets its state exclusively from the owner.
+const detachedSide=paneSide();
+let bootstrap=detachedSide?null:host('bootstrap');
 const $=s=>document.querySelector(s);
 $('#app').innerHTML=applicationShell();
 installToolbarFolding();
@@ -65,11 +69,15 @@ const textPreviewApi={
 function ensureTextPreview(){
   if(!textPreviewLoad)textPreviewLoad=import('./text-preview.js').then(({TextPreview})=>{
     textPreview=new TextPreview($('#text-preview'),textPreviewApi);
-    if(current()&&previewKind(current()))scheduleRender();
+    if(current()&&previewKind(current())){
+      // The module is ready. The typing debounce only applies during edits.
+      if(sourceBusy||composing||renderTimer)scheduleRender();
+      else render();
+    }
   }).catch(error=>{textPreviewLoad=null;notify(tr('プレビューを読み込めませんでした: ','Could not load preview: ')+error.message,true);});
   return textPreviewLoad;
 }
-const detachedSide=paneSide();let paneSession=null,paneHub=null,updateView=()=>{},csvDialogOpen=false;
+let paneSession=null,paneHub=null,updateView=()=>{},csvDialogOpen=false;
 let documents=[],activeId=null,mode='normal',side='source',cm=null,refreshing=false,composing=false,compositionRange=null,sourceBusy=false,renderTimer=0,recoveryTimer=0,scrollLock=0,showChunks=false;
 let lastSelection={from:0,to:0},plainPasteNext=false,sourceCompositionDocument=null;const languageConfig=new Compartment();let sourceLanguageKey=null,languageEpoch=0;const wrapConfig=new Compartment(),sourceThemeConfig=new Compartment(),whitespaceConfig=new Compartment();
 let startupTraceEnabled=false,startupInputReported=false;
@@ -115,11 +123,29 @@ function selection(){const d=current();if(!d)return {from:0,to:0};if(md()&&side=
 const markdownCommands=new Set(['bold','italic','strike','underline','spoiler','inlinecode','bullet','number','check','quote','subtext','link','image','table','code','mermaid','details','rule','copy-rich']);
 function clearRichState(){rich.source='';rich.leaves=[];rich.formats=[];rich.images=[];rich.codeBlocks=[];rich.headings=[];if($('#preview').childNodes.length)$('#preview').replaceChildren();}
 function updateDocumentLayout(){const undoParent=md()?$('.formatbar'):$('#text-edit-actions');const foldToggle=undoParent.querySelector('[data-fold-toggle="format"]');for(const command of ['undo','redo','search']){const b=$('[data-cmd="'+command+'"]');if(b.parentElement!==undoParent)undoParent.insertBefore(b,foldToggle);}$('#text-edit-actions').hidden=md();$('#source').setAttribute('aria-label',md()?'Markdown原文':filetypeLabel(current())+'原文');const kind=fileKind(current()),hasPreview=md()||!!previewKind(current());$('#app').dataset.documentKind=kind;$('.editor-panes').dataset.view=effectiveView();$('#outline-panel').hidden=!presentationCapabilities(kind).outline||!viewSettings().outlineVisible;$('#outline-drawer').hidden=!presentationCapabilities(kind).outline||viewSettings().outlineVisible||!!detachedSide;$('[data-cmd="outline"]').hidden=!presentationCapabilities(kind).outline;for(const cmd of ['mode-normal','mode-discord'])$('[data-cmd="'+cmd+'"]').hidden=!md();$('.render-toggle').hidden=!md();$('[data-cmd="sync"]').hidden=!presentationCapabilities(kind).sync;$('.view-controls').hidden=!hasPreview;$('[data-cmd="copy-rich"]').hidden=!md();$('[data-cmd="popout-preview"]').hidden=!hasPreview;if(!splitAvailable()){$('.chunks-panel').hidden=true;showChunks=false;splitPanel.reset();splitMarkers.clear();splitSourceMarkers.clear();}}
-function configureSourceLanguage(){const d=current(),kind=fileKind(d),key=kind+':'+d.name;if(key===sourceLanguageKey)return;sourceLanguageKey=key;const editor=cm,epoch=++languageEpoch;const install=extension=>{if(editor!==cm||epoch!==languageEpoch)return;if(sourceBusy||composing){setTimeout(()=>install(extension),50);return;}editor.dispatch({effects:languageConfig.reconfigure(extension)});};if(kind==='markdown'){install(markdown({codeLanguages:languages}));return;}if(/\.(?:txt|text|log)$/i.test(d.name)){install([]);return;}const language=LanguageDescription.matchFilename(languages,d.name)||(kind==='text'?null:codeLanguage(kind));if(!language){install([]);return;}if(language.support)install(language.support);else{install([]);language.load().then(install).catch(()=>{});}}
+function configureSourceLanguage(created){
+  const d=current(),kind=fileKind(d),key=kind+':'+d.name;
+  if(key===sourceLanguageKey)return;
+  sourceLanguageKey=key;
+  const editor=cm,epoch=++languageEpoch;
+  const install=extension=>{
+    if(editor!==cm||epoch!==languageEpoch)return;
+    if(sourceBusy||composing){setTimeout(()=>install(extension),50);return;}
+    editor.dispatch({effects:languageConfig.reconfigure(extension)});
+  };
+  // A newly created editor already has Markdown or an empty language slot.
+  if(kind==='markdown'){if(!created)install(markdown({codeLanguages:markdownFenceLanguage}));return;}
+  const language=/\.(?:txt|text|log)$/i.test(d.name)?null:LanguageDescription.matchFilename(languages,d.name)||(kind==='text'?null:codeLanguage(kind));
+  if(language?.support)install(language.support);
+  else{
+    if(!created)install([]);
+    if(language)language.load().then(install).catch(()=>{});
+  }
+}
 function createEditor(text){
   const customKeys=[{key:'Mod-z',run:()=>{history(false);return true;}},{key:'Mod-y',run:()=>{history(true);return true;}},{key:'Mod-Shift-z',run:()=>{history(true);return true;}},{key:'Tab',run:()=>sourceKey('tab')},{key:'Shift-Tab',run:()=>sourceKey('outdent')},{key:'Backspace',run:()=>sourceKey('backspace')},{key:'Enter',run:()=>sourceKey('enter')}];
   sourceLanguageKey=null;
-  cm=new EditorView({parent:$('#source'),state:EditorState.create({doc:normalized(text),extensions:[features.extensions(),lineNumbers(),highlightActiveLine(),drawSelection(),languageConfig.of(md()?markdown({codeLanguages:languages}):[]),syntaxHighlighting(sourceHighlightStyle),sourceThemeConfig.of(sourceEditorTheme(document.documentElement.dataset.theme==='dark')),whitespaceConfig.of(visibleWhitespace(settings,()=>current()?.raw??'')),Prec.highest(keymap.of(customKeys)),keymap.of(defaultKeymap),wrapConfig.of(sourceWrapExtension(settings)),EditorView.updateListener.of(u=>{
+  cm=new EditorView({parent:$('#source'),state:EditorState.create({doc:normalized(text),extensions:[features.extensions(),lineNumbers(),highlightActiveLine(),drawSelection(),languageConfig.of(md()?markdown({codeLanguages:markdownFenceLanguage}):[]),syntaxHighlighting(sourceHighlightStyle),sourceThemeConfig.of(sourceEditorTheme(document.documentElement.dataset.theme==='dark')),whitespaceConfig.of(visibleWhitespace(settings,()=>current()?.raw??'')),Prec.highest(keymap.of(customKeys)),keymap.of(defaultKeymap),wrapConfig.of(sourceWrapExtension(settings)),EditorView.updateListener.of(u=>{
     if(refreshing||!current())return;
     if(u.docChanged){const d=current();if(peerInputLocked()||u.startState.doc.toString()!==normalized(d.raw)){scheduleRender();notify(tr('別の表示から更新されました。もう一度入力してください。','The document changed in another view. Please try typing again.'));return;}side='source';const s=u.state.selection.main;d.editNormalized(normalized(d.raw),u.state.doc.toString(),{from:s.from,to:s.to});lastSelection=d.selection;saveRecovery();scheduleRender();if(startupTraceEnabled&&!startupInputReported&&u.transactions.some(t=>t.isUserEvent('input'))){startupInputReported=true;requestAnimationFrame(()=>host('startup.firstInput').catch(()=>{}));}}
     if(u.selectionSet){const d=current(),s=u.state.selection.main;d.selection=lastSelection={from:lfToRaw(d.raw,s.from),to:lfToRaw(d.raw,s.to)};updateStatus();features.active(d.selection.from);publishPosition(d.selection.from);}
@@ -128,18 +154,24 @@ function createEditor(text){
 }
 function scheduleRender(){clearTimeout(renderTimer);renderTimer=setTimeout(()=>{if(!sourceBusy&&!composing)render();else scheduleRender();},35);}
 function render(options={}){
-  if(!current()||composing)return;clearTimeout(renderTimer);const d=current();
+  if(!current()||composing)return;clearTimeout(renderTimer);renderTimer=0;const d=current();
+  if(!textPreviewLoad&&previewKind(d))ensureTextPreview();
   const rightActive=md()&&side==='preview'&&document.hasFocus()&&($('#preview').contains(document.activeElement)||document.activeElement===$('#preview'));
   if(rightActive&&rich.source===d.raw){const s=rich.selection();if(s)lastSelection=s;}
   refreshing=true;
   if(options.resetSource&&cm){cm.destroy();$('#source').replaceChildren();cm=null;}
-  if(!cm)createEditor(d.raw);
-  const target=normalized(d.raw),present=cm.state.doc.toString();
-  if(present!==target){const c=difference(present,target);cm.dispatch({changes:c,selection:{anchor:rawToLf(d.raw,d.selection.from),head:rawToLf(d.raw,d.selection.to)}});}
-  if(settings.showLineBreaks)cm.dispatch({effects:refreshWhitespaceMarkers.of(null)});
-  configureSourceLanguage();
+  // createEditor already normalized the entire document and built the initial
+  // markers. Compare and refresh only when reusing an existing editor.
+  const created=!cm;
+  if(created)createEditor(d.raw);
+  else{
+    const target=normalized(d.raw),present=cm.state.doc.toString();
+    if(present!==target){const c=difference(present,target);cm.dispatch({changes:c,selection:{anchor:rawToLf(d.raw,d.selection.from),head:rawToLf(d.raw,d.selection.to)}});}
+    if(settings.showLineBreaks)cm.dispatch({effects:refreshWhitespaceMarkers.of(null)});
+  }
+  configureSourceLanguage(created);
   if(md()){textPreview.clear();$('#preview').hidden=false;rich.render(d.raw,mode,d.id,{...settings,selection:d.selection});}
-  else{side='source';$('#preview').hidden=true;clearRichState();const kind=previewKind(d);if(kind&&!textPreviewLoad)ensureTextPreview();textPreview.render(d.raw,kind,{docId:d.id,fontSize:settings.fontSize,csvView:d.csvView});}
+  else{side='source';$('#preview').hidden=true;clearRichState();textPreview.render(d.raw,previewKind(d),{docId:d.id,fontSize:settings.fontSize,csvView:d.csvView});}
   updateDocumentLayout();
   if(rightActive)rich.restoreSelection(lastSelection.from,lastSelection.to,true);
   features.render();updateView();refreshing=false;renderTabs();updateToolbar();updateStatus();updateTitle();
@@ -281,7 +313,9 @@ function applySettings(){
   document.documentElement.style.setProperty('--font-size',settings.fontSize+'px');document.documentElement.style.setProperty('--split',settings.ratio*100+'%');$('#zoom-label').textContent=Math.round(settings.fontSize/15*100)+'%';
   if(cm)cm.dispatch({effects:[wrapConfig.reconfigure(sourceWrapExtension(settings)),sourceThemeConfig.reconfigure(sourceEditorTheme(document.documentElement.dataset.theme==='dark')),whitespaceConfig.reconfigure(visibleWhitespace(settings,()=>current()?.raw??''))]});
   applyWhitespaceStyles(settings);
-  if(current())render();updateToolbar();updateView();translateShell();
+  if(current())render();
+  else{updateToolbar();updateView();}
+  translateShell();
 }
 function sourceCodeAt(raw,from,to=from){
   let found=null;const visit=node=>{if(node.type==='code'&&node.position.start.offset<=from&&node.position.end.offset>=to)found=fenceInfo(raw,node.position.start.offset,node.position.end.offset);for(const child of node.children||[])visit(child);};visit(parseMarkdown(raw));return found;
@@ -525,7 +559,17 @@ async function closeAllDocuments(){
 }
 let closingWindow=false;
 async function closeWindow(override){if(closingWindow)return;if(paneSession){if(sourceBusy||composing||current()?.composing&&current()?.compositionOwner===window){notify(tr('入力の変換を確定してから閉じてください。','Finish text composition before closing.'));return;}if(isDesktop)await host('window.close');else window.close();return;}if($('#modal').open||csvDialogOpen||paneHub?.childDialogOpen()){notify(tr('開いている操作画面を閉じてから終了してください。','Close the open dialog before exiting.'));return;}if(!md()&&!textPreview.finishEdit())return;if(documents.some(d=>d.composing)){notify(tr('入力の変換を確定してから閉じてください。','Finish text composition before closing.'));return;}if(documents.some(d=>d.pendingImports)){notify(tr('画像の取り込みが完了してから終了してください。','Wait for image import to finish before exiting.'));return;}closingWindow=true;const originalActive=activeId,initialDocs=[...documents];const state=d=>[d.raw,d.saved,d.encoding,d.savedEncoding,d.hasBom,d.savedHasBom,d.path,d.name];const checked=new Map(initialDocs.map(d=>[d,state(d)]));let locked=false,closed=false;try{for(const d of initialDocs)if(d.dirty){switchDocument(d.id);if(!await confirmCloseDocument(d)){if(documents.some(item=>item.id===originalActive))switchDocument(originalActive);return;}checked.set(d,state(d));}if(documents.some(item=>item.id===originalActive))switchDocument(originalActive);if(documents.length!==initialDocs.length||documents.some((d,i)=>d!==initialDocs[i]||d.pendingImports||state(d).some((value,n)=>value!==checked.get(d)[n]))){notify(tr('終了確認中に文書が変更されました。もう一度終了してください。','The document changed while confirming exit. Please try again.'),true);return;}const policy=['clear','all','active'].includes(override)?override:['clear','all','active'].includes(settings.sessionPolicy)?settings.sessionPolicy:'clear';$('#app').inert=true;locked=true;publishPeers();clearTimeout(recoveryTimer);await recoveryWriter.write();await host('session.save',{policy,documentIds:documents.map(d=>d.id),activeId:originalActive,mode});await host('window.close');closed=true;}finally{if(locked&&!closed){$('#app').inert=false;publishPeers();}if(!closed)closingWindow=false;}}
-function acceptFiles(items,options={}){for(const item of items){const old=documents.find(d=>d.path&&d.path.toLowerCase()===item.path?.toLowerCase());if(old)switchDocument(old.id);else newDocument(item,options);}}
+function acceptFiles(items,options={}){
+  // A multi-file open activates the last file. Avoid constructing (and
+  // immediately destroying) editors and previews for the intervening tabs.
+  let target;
+  for(const item of items){
+    const path=item.path?.toLowerCase();
+    const old=path&&documents.find(d=>d.path?.toLowerCase()===path);
+    target=old||newDocument(item,{...options,activate:false});
+  }
+  if(target)switchDocument(target.id);
+}
 async function openFiles(){$('#file-input').dataset.encoding='';if(isDesktop){const items=await host('file.open');if(items)acceptFiles(items);}else $('#file-input').click();}
 async function encodingDialog(){
   const d=current();const ok=await dialog(tr('文字コード','Encoding'),`<label class="field">${tr('文字コード','Encoding')}<select id="chosen-encoding">${encodingChoices.map(c=>'<option value="'+c.id+'">'+c.label+'</option>').join('')}</select></label><label class="checkbox" id="encoding-bom-field"><input type="checkbox" id="encoding-bom">${tr('BOMを付けて保存する（UTF-16／32）','Save with BOM (UTF-16 / UTF-32)')}</label><label class="field">${tr('操作','Action')}<select id="encoding-action"><option value="save">${tr('次の保存から、この文字コードを使う','Use this encoding when saving')}</option><option value="reopen">${tr('この文字コードで元ファイルを開き直す','Reopen the original file with this encoding')}</option><option value="open">${tr('この文字コードで別のファイルを開く','Open another file with this encoding')}</option></select></label><p class="muted" id="encoding-notice"></p>`,()=>{
@@ -575,7 +619,13 @@ listen('#file-input','change',guard(async e=>{try{for(const f of e.target.files)
 listen('#image-input','change',guard(async e=>{await importImages(Array.from(e.target.files));e.target.value='';}));
 function searchDialog(){if(paneSession&&!md()&&detachedSide==='preview'){const selected=features.pendingSearchSelection||features.captureSearchSelection();features.pendingSearchSelection=null;return paneSession.search(true,{text:selected.text,richSelection:selected.richSelection});}features.openSearch(true);}
 async function settingsDialog(){const documentAtOpen=current(),kindAtOpen=fileKind(documentAtOpen);const {showSettings}=await import('./settings-panel.js');return showSettings({settings:()=>settings,fileKind:()=>kindAtOpen,dialog,setSettings:async change=>{const before=presentationFor(settings,kindAtOpen),after=presentationFor({...settings,...change},kindAtOpen);if(isViewMode(after.defaultViewMode)&&after.defaultViewMode!==before.defaultViewMode)documentAtOpen.previewViewMode=after.defaultViewMode;await setSettings(change);saveRecovery();},previewSettings(change){settings={...settings,...change};applySettings();},updates,host,notify,guard});}
-async function openWelcome(){const {welcomeDocument}=await import('./welcome.js');newDocument(welcomeDocument());}
+async function openWelcome(options){
+  // Both guides include HTML and JavaScript samples. Start their highlighters
+  // in parallel so each one needn't trigger another render of the whole guide.
+  for(const language of ['html','javascript'])codeLanguage(language)?.load().catch(()=>{});
+  const {welcomeDocument}=await import('./welcome.js');
+  return newDocument(welcomeDocument(),options);
+}
 async function newDocumentWithOptions(folderToken){
   const {chooseNewFile}=await import('./new-file-dialog.js');
   let options;
@@ -587,7 +637,7 @@ async function newDocumentWithOptions(folderToken){
   else newDocument({name,encoding:options.encoding,hasBom:defaultBom(options.encoding)});
 }
 
-async function help(){const {showHelp}=await import('./help.js');return showHelp(dialog,guard(()=>updates.check(true)),guard(openWelcome));}
+async function help(){const {showHelp}=await import('./help.js');return showHelp(dialog,guard(()=>updates.check(true)),guard(openWelcome),guard(openLink));}
 const splitMarkers=new DiscordSplitPreview($('#preview'),rich,()=>({enabled:showChunks&&md()&&mode==='discord',doc:current(),limit:settings.limit,panel:splitPanel}));
 const splitSourceMarkers=new DiscordSplitSource($('#source'),()=>({enabled:showChunks&&fileKind(current())==='text',doc:current(),limit:settings.limit,panel:splitPanel,editor:cm}));
 const splitPanel=new DiscordSplitPanel($('#chunks'),{copy:copyText,notify,onRender:()=>{splitMarkers.render();splitSourceMarkers.schedule();}});
@@ -673,10 +723,31 @@ async function start(){
       window.addEventListener('pagehide',()=>{textPreview.finishEdit({force:true});if(current()?.componentEditing===window)current().componentEditing=null;if(current()?.compositionOwner===window){current().composing=false;current().compositionOwner=null;}paneSession?.detach();});
     }catch(e){$('#app').replaceChildren();const p=document.createElement('p');p.textContent=e.message;$('#app').append(p);return;}
   }else{
-    const initial=await host('bootstrap');if(initial.tabTransfer?.token&&initial.tabTransfer?.id)acceptingTab={...initial.tabTransfer,staged:true};if(acceptingTab)startIncomingWatchdog(acceptingTab);startupTraceEnabled=initial.startupTraceEnabled===true;settings={...settings,...initial.settings};setUiLanguage(settings.language);translateShell();settings.fileTypeSettings=normalizeFileTypeSettings(settings);mode=initial.mode||'normal';
-    if(initial.documents?.length){for(const d of initial.documents)newDocument(d,{activate:false,nativeRegistered:initial.tabTransfer?.id===d.id});activeId=documents.some(d=>d.id===initial.activeId)?initial.activeId:documents.at(-1).id;lastSelection=current().selection;side=md()&&effectiveView()==='preview'?'preview':'source';}
-    else if(initial.showWelcome||!isDesktop&&!settings.welcomeShown){await openWelcome();settings.welcomeShown=true;await host('settings.set',settings);}
-    else{const d=newDocument({name:tr('無題.','Untitled.')+(['md','csv','txt','html','json','tsv','xml'].includes(settings.startupFormat)?settings.startupFormat:'md')},{activate:false});activeId=d.id;lastSelection=d.selection;side=md()&&effectiveView()==='preview'?'preview':'source';}
+    const initial=await bootstrap;
+    bootstrap=null; // Do not retain the original file contents after a tab closes.
+    if(initial.tabTransfer?.token&&initial.tabTransfer?.id)acceptingTab={...initial.tabTransfer,staged:true};
+    if(acceptingTab)startIncomingWatchdog(acceptingTab);
+    startupTraceEnabled=initial.startupTraceEnabled===true;
+    settings={...settings,...initial.settings};
+    setUiLanguage(settings.language);
+    settings.fileTypeSettings=normalizeFileTypeSettings(settings);
+    mode=initial.mode||'normal';
+    if(initial.documents?.length){
+      // The native window already tracked every document in its bootstrap.
+      for(const d of initial.documents)newDocument(d,{activate:false,nativeRegistered:true});
+    }else if(initial.showWelcome||!isDesktop&&!settings.welcomeShown){
+      // Render the editable guide only once, after applying the user's theme.
+      // On Windows ClaimWelcome already persisted this flag.
+      await openWelcome({activate:false});
+      settings.welcomeShown=true;
+      if(!isDesktop)await host('settings.set',settings);
+    }else{
+      const extension=['md','csv','txt','html','json','tsv','xml'].includes(settings.startupFormat)?settings.startupFormat:'md';
+      newDocument({name:tr('無題.','Untitled.')+extension},{activate:false});
+    }
+    activeId=documents.some(d=>d.id===initial.activeId)?initial.activeId:documents.at(-1).id;
+    lastSelection=current().selection;
+    side=md()&&effectiveView()==='preview'?'preview':'source';
     paneHub=createPaneHub({current,documents:()=>documents,settings:id=>({...settings,...presentationFor(settings,fileKind(documents.find(d=>d.id===id)||current()))}),mode:()=>mode,locked:()=>!!$('#app').inert||$('#modal').open||csvDialogOpen,notify,save:saveDocument,setSettings,setMode,csvSidecar,
       changed(id){if(id===activeId){lastSelection=current().selection;if(!sourceBusy&&!composing)render();else scheduleRender();}else renderTabs();saveRecovery();},
       position(id,at){if(id===activeId)features.active(at);},followScroll(id,anchor){if(id===activeId)features.followScroll(anchor);},
@@ -687,6 +758,7 @@ async function start(){
   }
   updateView=setupViewControls({settings:viewSettings,setSettings:guard(setViewSettings),isPopup:detachedSide});
   applySettings();
+  if(isDesktop&&!detachedSide)host('window.initialized').catch(()=>{});
   if(startupTraceEnabled)requestAnimationFrame(()=>requestAnimationFrame(()=>host('startup.ready').catch(()=>{})));
   if(!detachedSide)saveRecovery();
   if(import.meta.env.DEV)window.__mdSplit={settings:()=>settings,openDocument(data){return newDocument(data).id;},setText(text){const d=current();d.raw=text;d.saved=text;d.selection={from:0,to:0};lastSelection=d.selection;render({resetSource:true});publishPeers();},getText:()=>current().raw,setMode,documents:()=>documents,renderer:rich,model:()=>current(),editor:()=>cm};

@@ -47,14 +47,27 @@ function UserChoiceSnapshot([string] $Extension) {
     $value = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
     return ([string]$value.ProgId + "`n" + [string]$value.Hash)
 }
-function BatchClassDefaultSnapshot {
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes\.bat')
-    if ($null -eq $key) { return '<absent>' }
+function Get-ClassDefault([string] $Class) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\Classes\$Class")
+    if ($null -eq $key) { return $null }
     try {
-        $value = $key.GetValue('')
-        if ($null -eq $value) { return '<absent>' }
-        return [string]$value
+        return $key.GetValue('', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
     } finally { $key.Dispose() }
+}
+function Set-ClassDefault([string] $Class, $Value) {
+    $path = "Software\Classes\$Class"
+    if ($null -eq $Value) {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($path, $true)
+        if ($null -ne $key) { try { $key.DeleteValue('', $false) } finally { $key.Dispose() } }
+        return
+    }
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($path)
+    try { $key.SetValue('', $Value) } finally { $key.Dispose() }
+}
+function BatchClassDefaultSnapshot {
+    $value = Get-ClassDefault '.bat'
+    if ($null -eq $value) { return '<absent>' }
+    return [string]$value
 }
 $initialBatchClassDefault = BatchClassDefaultSnapshot
 $globalVerbs = @(
@@ -99,25 +112,36 @@ foreach ($extension in $extensions) {
 if (Test-Path -LiteralPath $testRoot) { throw 'The isolated test directory already exists.' }
 [void][IO.Directory]::CreateDirectory($testRoot)
 
-function Invoke-CheckedProcess([string] $File, [string[]] $ProcessArguments, [int] $TimeoutSeconds = 900) {
+function Invoke-CheckedProcess([string] $File, [string[]] $ProcessArguments, [int] $TimeoutSeconds = 900, [int] $ExpectedExitCode = 0) {
     $process = Start-Process -FilePath $File -ArgumentList $ProcessArguments -PassThru
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
         Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
         throw 'A setup process timed out.'
     }
-    if ($process.ExitCode -ne 0) { throw "A setup process failed with exit code $($process.ExitCode)." }
+    if ($process.ExitCode -ne $ExpectedExitCode) { throw "Expected process exit code $ExpectedExitCode, got $($process.ExitCode)." }
 }
 function Assert-File([string] $Path, [string] $Description) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing: $Description" }
 }
-function Assert-BatchExecution([string] $BatchPath, [string] $MarkerPath) {
+function Assert-BatchExecution([string] $BatchPath, [string] $MarkerPath, [switch] $FreshShell) {
     if (Test-Path -LiteralPath $MarkerPath) { Remove-Item -LiteralPath $MarkerPath -Force }
     # This fixture exists only in the unique, disposable RUNNER_TEMP folder.
     # ShellExecute, unlike `cmd /c`, exercises the actual .bat association.
-    Start-Process -FilePath $BatchPath -WorkingDirectory $testRoot | Out-Null
+    if ($FreshShell) {
+        # A new caller gets the current association rather than reusing the test
+        # process's ShellExecute state from the intentionally broken fixture.
+        $quotedBatch = $BatchPath.Replace("'", "''")
+        $quotedDirectory = $testRoot.Replace("'", "''")
+        $command = "Start-Process -FilePath '$quotedBatch' -WorkingDirectory '$quotedDirectory' -ErrorAction Stop"
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+        Start-Process -FilePath $powershell -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -WindowStyle Hidden | Out-Null
+    } else {
+        Start-Process -FilePath $BatchPath -WorkingDirectory $testRoot | Out-Null
+    }
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     while (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
-    if (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf) -or [IO.File]::ReadAllText($MarkerPath).Trim() -ne 'MD_SPLIT_BATCH_FIXTURE') { throw 'The synthetic batch file did not execute through its Windows association.' }
+    if (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf) -or [IO.File]::ReadAllText($MarkerPath).Trim() -ne 'MD_SPLIT_BATCH_FIXTURE') { throw "The synthetic batch file $BatchPath did not execute through its Windows association." }
 }
 Add-Type -TypeDefinition @'
 using System;
@@ -514,6 +538,81 @@ try {
     Remove-ItemProperty -LiteralPath $associations -Name '.bat' -Force
     Assert-BatchExecution $batchFixture $batchMarker
     Write-Output 'PASS: re-registration removes only the stale bat editor entry and preserves foreign entries, defaults and execution.'
+
+    # Explicit recovery repairs the effective batch defaults left by older
+    # installations. The normal registration path still preserves defaults.
+    $batchDefaults = @{}
+    foreach ($class in @('.bat', '.cmd', 'batfile\shell\open\command', 'cmdfile\shell\open\command')) {
+        $batchDefaults[$class] = Get-ClassDefault $class
+    }
+    $legacyMarkdownCommand = Get-ClassDefault 'MD.Split.Markdown\shell\open\command'
+    $foreignCommand = '"' + (Join-Path ([Environment]::SystemDirectory) 'notepad.exe') + '" "%1"'
+    $foreignCmdProgId = $otherProgId + '.Cmd'
+    $editorCommand = '"' + $app + '" "%1"'
+    $choicePath = 'Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.cmd\UserChoice'
+    $seededChoice = $false
+    try {
+        Set-ClassDefault '.bat' 'MD.Split.Markdown'
+        Set-ClassDefault '.cmd' 'MD.Split.File.cmd'
+        Set-ClassDefault 'MD.Split.File.cmd\shell\open\command' $editorCommand
+        Set-ClassDefault 'batfile\shell\open\command' $editorCommand
+        Invoke-CheckedProcess $app @('--register-quiet')
+        if ((Get-ClassDefault '.bat') -ne 'MD.Split.Markdown' -or (Get-ClassDefault '.cmd') -ne 'MD.Split.File.cmd') {
+            throw 'Ordinary registration unexpectedly performed batch default recovery.'
+        }
+        if ($initialUserChoices['.cmd'] -eq '<absent>') {
+            # This is a writable stale-record fixture. Windows has not supplied
+            # a hash, so do not rely on the shell accepting it as its default.
+            $choice = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($choicePath)
+            $seededChoice = $true
+            try { $choice.SetValue('ProgId', 'MD.Split.File.cmd') } finally { $choice.Dispose() }
+        }
+        Write-Output 'Checking explicit recovery of legacy BAT and CMD defaults.'
+        Invoke-CheckedProcess $app @('--restore-batch-associations') -TimeoutSeconds 60
+        if ((Get-ClassDefault '.bat') -notin @($null, 'batfile') -or (Get-ClassDefault '.cmd') -notin @($null, 'cmdfile') -or
+            (Get-ClassDefault 'batfile\shell\open\command') -eq $editorCommand) {
+            throw 'Explicit recovery left an editor-owned batch default or execution command.'
+        }
+        if ($seededChoice -and (UserChoiceSnapshot '.cmd') -ne '<absent>') {
+            throw 'Explicit recovery left the writable stale CMD UserChoice.'
+        }
+        if ((Get-ClassDefault 'MD.Split.Markdown\shell\open\command') -ne $legacyMarkdownCommand -or
+            -not (Get-ItemProperty -LiteralPath $batchOpenWith -Name $otherProgId -ErrorAction SilentlyContinue)) {
+            throw 'Batch default recovery removed the Markdown handler or another batch app candidate.'
+        }
+        Assert-BatchExecution $batchFixture $batchMarker
+        Assert-BatchExecution $cmdFixture $batchMarker
+
+        Set-ClassDefault '.bat' 'Applications\MD-Split.exe'
+        Write-Output 'Checking explicit recovery of the BAT application alias.'
+        Invoke-CheckedProcess $app @('--restore-batch-associations') -TimeoutSeconds 60
+        Assert-BatchExecution $batchFixture $batchMarker -FreshShell
+
+        Set-ClassDefault '.bat' 'Applications\MD-Split.exe'
+        Set-ClassDefault '.cmd' $foreignCmdProgId
+        Set-ClassDefault "$foreignCmdProgId\shell\open\command" $foreignCommand
+        Write-Output 'Checking explicit recovery alongside a separate CMD association.'
+        Invoke-CheckedProcess $app @('--restore-batch-associations') -TimeoutSeconds 60 -ExpectedExitCode 2
+        if ((Get-ClassDefault '.bat') -notin @($null, 'batfile') -or (Get-ClassDefault '.cmd') -ne $foreignCmdProgId -or
+            (Get-ClassDefault "$foreignCmdProgId\shell\open\command") -ne $foreignCommand) {
+            throw 'Batch default recovery did not repair the owned association while preserving the foreign handler.'
+        }
+        Assert-BatchExecution $batchFixture $batchMarker -FreshShell
+    } finally {
+        foreach ($class in $batchDefaults.Keys) { Set-ClassDefault $class $batchDefaults[$class] }
+        [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\Classes\' + $foreignCmdProgId, $false)
+        [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\Classes\MD.Split.File.cmd', $false)
+        if ($seededChoice -and (UserChoiceSnapshot '.cmd') -ne '<absent>') {
+            [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($choicePath, $false)
+        }
+    }
+    Invoke-CheckedProcess $app @('--restore-batch-associations') -TimeoutSeconds 60
+    if ((UserChoiceSnapshot '.bat') -ne $initialUserChoices['.bat'] -or (UserChoiceSnapshot '.cmd') -ne $initialUserChoices['.cmd']) {
+        throw 'Repeated batch default recovery changed an existing Windows choice.'
+    }
+    Assert-BatchExecution $batchFixture $batchMarker
+    Assert-BatchExecution $cmdFixture $batchMarker
+    Write-Output 'PASS: explicit batch recovery restores both Windows script handlers, preserves unrelated associations and is repeatable.'
 
     $sentinel = Join-Path $installPath 'Data\smoke-preserved.txt'
     [IO.File]::WriteAllText($sentinel, 'preserve during repair')

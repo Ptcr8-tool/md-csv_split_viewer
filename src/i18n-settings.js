@@ -61,6 +61,8 @@ export const settingsTranslations = {
   'Windowsの既定アプリ設定を開く':'Open Windows default apps settings',
   'Windowsの画面に表示される一覧から、.md、.csv、.txt、.html など必要な種類を設定してください。このアプリの一覧が開かない場合は、MD-CSV Split Editor を検索して選んでください。':'Choose the desired file types, such as .md, .csv, .txt and .html, in Windows settings. If the app page does not open, search for MD-CSV Split Editor.',
   'Windowsの画面でファイルの種類ごとに既定アプリを選んでください。':'Choose a default app for each file type in Windows settings.',
+  '.bat・.cmd をコマンドプロンプトに戻す':'Restore Command Prompt for .bat and .cmd',
+  'Windowsで .bat・.cmd の設定を確認':'Check .bat and .cmd defaults in Windows',
   'エクスプローラー':'File Explorer',
   'すべてのファイルとフォルダーの右クリックに本アプリを表示':'Show this app in the context menu for all files and folders',
   '設定を確認しています。':'Checking settings.',

@@ -11,7 +11,7 @@
 ${StrStr}
 ${UnStrStr}
 !ifndef VERSION
-!define VERSION "1.1.4"
+!define VERSION "1.1.5"
 !endif
 !ifndef PAYLOAD
 !define PAYLOAD "..\release\MD-Split"

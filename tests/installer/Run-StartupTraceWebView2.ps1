@@ -68,7 +68,7 @@ try {
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
     if (-not $traceFile) { throw 'Editor-rendered startup trace was not written.' }
-    $required = @('MainEntry','StorageReady','ContextStart','SessionsScanned','RecoveriesScanned','SessionsRestored','SingleCommandFile','FileReadStart','FileReadComplete','WindowCreated','CommandFileInTracedWindow','WindowShown','WebEnvironmentStart','WebEnvironmentReady','WebControllerReady','NavigationStart','BootstrapStart','BootstrapReady','EditorRendered')
+    $required = @('MainEntry','StorageReady','ContextStart','SettingsReady','SessionsScanned','RecoveriesScanned','SessionsRestored','SingleCommandFile','FileReadStart','FileReadComplete','WindowCreated','CommandFileInTracedWindow','WindowShown','WebEnvironmentStart','WebEnvironmentReady','WebControllerReady','NavigationStart','BootstrapStart','BootstrapReady','EditorRendered')
     if ($trace.schemaVersion -ne 1 -or $trace.windowScope -ne 'first-created') { throw 'Unexpected startup trace schema or window scope.' }
     foreach ($stage in $required) {
         $prop = $trace.elapsedFromMainMs.PSObject.Properties[$stage]
@@ -128,8 +128,10 @@ try {
     if ($restored.windowScope -ne 'first-created' -or -not $restored.elapsedFromMainMs.PSObject.Properties['SingleCommandFile'] -or -not $restored.elapsedFromMainMs.PSObject.Properties['RestoredWindowPresent'] -or -not $restored.elapsedFromMainMs.PSObject.Properties['CommandFileInTracedWindow'] -or $restored.elapsedFromMainMs.PSObject.Properties['CommandFileInOtherWindow']) { throw 'Restored-session scope was not recorded correctly.' }
     Assert-WindowTrace $restored
     if ($restoredText.Contains($root) -or $restoredText.Contains($root.Replace('\','\\')) -or $restoredText.Contains([IO.Path]::GetFileName($file)) -or $restoredText.Contains([IO.Path]::GetFileName($secondFile)) -or $restoredText.Contains($content) -or $restoredText.Contains($secondContent)) { throw 'Restored trace exposed a path, filename or document content.' }
-    # A restored window may render a different active tab even when the new
-    # command file is in that window. EditorRendered is not target-file proof.
+    # Check the requested document independently of the render milestone.
+    $process.Refresh()
+    if (-not $process.MainWindowTitle.Contains([IO.Path]::GetFileName($secondFile))) { throw 'The requested file was not active after session restore.' }
+    if ($restored.elapsedFromMainMs.WebEnvironmentStart -gt $restored.elapsedFromMainMs.SessionsRestored) { throw 'Browser initialization did not overlap session restoration.' }
     Close-Editor
     Write-Output 'PASS: restored-session scope is recorded without identifying files; render timing does not claim target-file readiness.'
     $verified = $true

@@ -24,12 +24,12 @@ internal sealed class EditorWindow : Form
     private bool lastMaximized;
     private WindowPlacement? closingPlacement;
     internal bool IsStartupTraceWindow => startupTraceEnabled;
-    private bool ready, allowClose, pollBusy, preserveRecovery;
+    private bool ready, initialized, allowClose, pollBusy, preserveRecovery;
     private SessionSnapshot? pendingSession;
     private string? sourceSessionFile;
     private readonly string cleanSessionFile = Path.Combine(Storage.SessionPath, Guid.NewGuid().ToString("N") + ".json");
     internal bool IsSessionClosing => allowClose || IsDisposed || Disposing;
-    internal bool CanTransferTabs => ready && !IsSessionClosing && paneWindows.Count==0;
+    internal bool CanTransferTabs => initialized && !IsSessionClosing && paneWindows.Count==0;
     internal void ForgetTransferred(string id)
     {
         Documents.Remove(id);writeTimes.Remove(id);pollRetryAfter.Remove(id);pendingExternal.Remove(id);searchTextCache.Remove(id);
@@ -74,34 +74,115 @@ internal sealed class EditorWindow : Form
         Controls.Add(web);
         if (startupTraceEnabled) StartupTrace.Mark(StartupStage.WindowControlsAddComplete);
         Shown += async (_, _) => { if (startupTraceEnabled) StartupTrace.Mark(StartupStage.WindowShown); await InitializeWeb(); };
-        FormClosing += (_, e) => { if (startupTraceEnabled) { StartupTrace.Mark(StartupStage.CloseRequested); _ = Task.Run(StartupTrace.FlushAsync); } if (!allowClose && ready) { e.Cancel = true; Emit(new { type = "close-request" }); } else { if (ready && allowClose) { var bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds; closingPlacement = new WindowPlacement { X = bounds.X, Y = bounds.Y, Width = bounds.Width, Height = bounds.Height, Maximized = lastMaximized }; } ClosePaneWindows(); } };
-        FormClosed += (_, _) => { if (closingPlacement is not null) { try { WindowPlacementStore.Save(WindowPlacementStore.DefaultPath, closingPlacement.Bounds, closingPlacement.Maximized); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { Storage.Log(ex); } } timer.Stop(); timer.Dispose(); ClosePaneWindows(); web.Dispose(); if(!preserveRecovery) RecoveryStore.Delete(recoveryFile); if(startupTraceEnabled){StartupTrace.Mark(StartupStage.WindowClosed);_ = Task.Run(StartupTrace.FlushAsync);} };
+        FormClosing += (_, e) => { if (startupTraceEnabled) { StartupTrace.Mark(StartupStage.CloseRequested); _ = Task.Run(StartupTrace.FlushAsync); } if (!allowClose && initialized) { e.Cancel = true; Emit(new { type = "close-request" }); } else { if (initialized && allowClose) { var bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds; closingPlacement = new WindowPlacement { X = bounds.X, Y = bounds.Y, Width = bounds.Width, Height = bounds.Height, Maximized = lastMaximized }; } ClosePaneWindows(); } };
+        FormClosed += (_, _) =>
+        {
+            if (closingPlacement is not null)
+            {
+                try { WindowPlacementStore.Save(WindowPlacementStore.DefaultPath, closingPlacement.Bounds, closingPlacement.Maximized); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { Storage.Log(ex); }
+            }
+            timer.Stop(); timer.Dispose(); ClosePaneWindows(); web.Dispose();
+            if (!preserveRecovery)
+            {
+                // A locked generation can be cleaned up from the committed
+                // close marker next time. Never strand the process on exit.
+                try { RecoveryStore.Delete(this.recoveryFile); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Storage.Log(ex); }
+            }
+            if (startupTraceEnabled) { StartupTrace.Mark(StartupStage.WindowClosed); _ = Task.Run(StartupTrace.FlushAsync); }
+        };
         timer.Tick += async (_, _) => await PollFiles();
         if (startupTraceEnabled) StartupTrace.Mark(StartupStage.WindowConstructorComplete);
     }
     public void CloseForUpdate(){preserveRecovery=true;allowClose=true;Close();}
     public void BringForward() { if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Show(); Activate(); }
-    public void AddDocument(DocumentData doc) { Track(doc); if (ready) Emit(new { type = "files-opened", documents = new[] { doc } }); else if (!initial.Documents.Any(d => d.Id == doc.Id)) initial.Documents.Add(doc); }
+    public void ActivateDocument(string id)
+    {
+        if (!ready) initial.ActiveId = id;
+        else Emit(new { type = "activate-document", id });
+    }
+
+    // A shell open may arrive before bootstrap, between bootstrap and the
+    // first render, or during normal editing. Preserve ordering in all three.
+    private readonly List<DocumentData> opened = [];
+    private int openedChars;
+    private const int BatchTextLimit = 2 * 1024 * 1024;
+    public void OpenDocument(DocumentData doc, bool batch)
+    {
+        Track(doc);
+        if (!ready)
+        {
+            initial.Documents.Add(doc);
+            initial.ActiveId = doc.Id;
+            return;
+        }
+        if (!batch || doc.Text.Length >= BatchTextLimit)
+        {
+            Emit(new { type = "files-opened", documents = new[] { doc } });
+            return;
+        }
+        // Bound temporary JSON allocations for a group of large documents.
+        if (openedChars + doc.Text.Length > BatchTextLimit) FlushOpened();
+        openedChars += doc.Text.Length;
+        // Coalesce files handed to this window in the same UI turn. Flush
+        // before any other host event so later activations cannot overtake it.
+        opened.Add(doc);
+        if (opened.Count == 1) BeginInvoke(FlushOpened);
+    }
+    private void FlushOpened()
+    {
+        if (opened.Count == 0 || IsDisposed) return;
+        var documents = opened.ToArray();
+        opened.Clear();
+        openedChars = 0;
+        SendOrQueue(new { type = "files-opened", documents });
+    }
+    // A tab transfer needs an immediate, separate message before its token.
+    public void AddDocument(DocumentData doc) { Track(doc); Emit(new { type = "files-opened", documents = new[] { doc } }); }
     public void AddNewDocument(DocumentData doc) { Track(doc); Emit(new { type = "new-document", document = doc }); }
-    public void Emit(object message) { if (!ready) { queued.Enqueue(message); return; } if (!IsDisposed) web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message, Storage.Json)); }
+    public void Emit(object message)
+    {
+        FlushOpened();
+        SendOrQueue(message);
+    }
+    private void SendOrQueue(object message)
+    {
+        if (!initialized) { queued.Enqueue(message); return; }
+        if (!IsDisposed) web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message, UiContent.MessageJson));
+    }
     private void Track(DocumentData doc)
     {
         if (!Guid.TryParse(doc.Id, out _)) throw new IOException(UiLanguage.T("文書IDが正しくありません。", "The document ID is invalid."));
         Documents[doc.Id] = doc;
-        // The first background poll will establish the timestamp without blocking
-        // the editor when the document is on a slow or unavailable drive.
-        if (doc.Path is not null && !writeTimes.ContainsKey(doc.Id)) writeTimes[doc.Id] = DateTime.MinValue;
+        // Reuse the metadata already read for the large-file check. For
+        // recovery/transfer snapshots without it, keep the first full check.
+        if (doc.Path is not null && !writeTimes.ContainsKey(doc.Id)) writeTimes[doc.Id] = doc.ReadTimeUtc;
     }
+    internal static async Task<CoreWebView2Environment> CreateWebEnvironment()
+    {
+        var runtime = Path.Combine(AppContext.BaseDirectory, "WebView2Runtime");
+        if (!File.Exists(Path.Combine(runtime, "msedgewebview2.exe")))
+            throw new WebView2RuntimeNotFoundException();
+        StartupTrace.Mark(StartupStage.WebEnvironmentStart);
+        return await CoreWebView2Environment.CreateAsync(runtime, Path.Combine(Storage.Root, "WebView2"),
+            new CoreWebView2EnvironmentOptions
+            {
+                AdditionalBrowserArguments = "--disable-background-networking --disable-component-update",
+                IsCustomCrashReportingEnabled = true
+            });
+    }
+
     private async Task InitializeWeb()
     {
         try
         {
             var contentFolder = UiContent.GetFolder(AppContext.BaseDirectory);
-            var runtime=Path.Combine(AppContext.BaseDirectory,"WebView2Runtime");if(!File.Exists(Path.Combine(runtime,"msedgewebview2.exe")))throw new IOException(UiLanguage.T("同梱の表示環境が見つかりません。セットアップの「修復」を実行してください。", "The included display runtime was not found. Run Repair from the installer."));
-            if (startupTraceEnabled) StartupTrace.Mark(StartupStage.WebEnvironmentStart);
-            var environment = await CoreWebView2Environment.CreateAsync(runtime, Path.Combine(Storage.Root, "WebView2"),new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments="--disable-background-networking --disable-component-update", IsCustomCrashReportingEnabled=true });
+            var environment = await context.WebEnvironment;
+            if (IsDisposed || Disposing) return;
             if (startupTraceEnabled) StartupTrace.Mark(StartupStage.WebEnvironmentReady);
             await web.EnsureCoreWebView2Async(environment);
+            if (IsDisposed || Disposing) return;
             if (startupTraceEnabled) StartupTrace.Mark(StartupStage.WebControllerReady);
             var core = web.CoreWebView2;
             PrepareWebView(core, contentFolder);
@@ -230,7 +311,7 @@ internal sealed class EditorWindow : Form
                 if (popup is not null && method == "window.title") { popup.Text = root.GetProperty("args").GetProperty("title").GetString(); result = true; }
                 else if (popup is not null && method == "window.close") { popup.BeginInvoke(popup.ForceClose); result = true; }
                 else if (method == "print.show") { core.ShowPrintUI(); result = true; }
-                else if (popup is not null && method is "bootstrap" or "recovery.write" or "update.ready" or "startup.ready" or "startup.firstInput") throw new IOException(UiLanguage.T("別ウィンドウは元の編集ウィンドウを通して操作してください。", "Control the separate window through the original editor window."));
+                else if (popup is not null && method is "bootstrap" or "window.initialized" or "recovery.write" or "update.ready" or "startup.ready" or "startup.firstInput") throw new IOException(UiLanguage.T("別ウィンドウは元の編集ウィンドウを通して操作してください。", "Control the separate window through the original editor window."));
                 else if (method == "file.drop")
                 {
                     // Accept native-backed File objects rather than paths supplied in JSON.
@@ -242,7 +323,7 @@ internal sealed class EditorWindow : Form
                     result = true;
                 }
                 else result = await HandleMessage(method, root.GetProperty("args"));
-                if (!IsDisposed && popup is not { IsDisposed: true }) core.PostWebMessageAsJson(JsonSerializer.Serialize(new { replyTo = id, result }, Storage.Json));
+                if (!IsDisposed && popup is not { IsDisposed: true }) core.PostWebMessageAsJson(JsonSerializer.Serialize(new { replyTo = id, result }, UiContent.MessageJson));
             }
             catch (Exception ex)
             {
@@ -260,7 +341,7 @@ internal sealed class EditorWindow : Form
                 NotifyPane(new { type = "pane-window-error", pane = popup.Pane, message = UiLanguage.T("別ウィンドウの表示が終了しました。元の編集内容は保持されています。", "The separate window closed. Your original edits have been retained.") });
                 return;
             }
-            preserveRecovery = true; ready = false; ClosePaneWindows();
+            preserveRecovery = true; ready = initialized = false; ClosePaneWindows();
             MessageBox.Show(this, UiLanguage.T("表示プロセスが終了しました。アプリを開き直すと復元データを読み込めます。", "The display process stopped. Reopen the app to load recovery data."), AppInfo.Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         };
     }
@@ -308,11 +389,15 @@ internal sealed class EditorWindow : Form
             case "bootstrap":
                 if (startupTraceEnabled) StartupTrace.Mark(StartupStage.BootstrapStart);
                 var showWelcome = await context.ClaimWelcome(initial.Documents.Count == 0);
-                ready = true; preserveRecovery=false;
-                // Deliver queued opens only after the page has applied its initial documents.
-                _ = Task.Delay(200).ContinueWith(_ => { if(!IsDisposed) BeginInvoke(() => { while(queued.Count>0) Emit(queued.Dequeue()); }); });
+                ready = true;
                 if (startupTraceEnabled) StartupTrace.Mark(StartupStage.BootstrapReady);
                 return new { settings = context.Settings, documents = initial.Documents, mode = initial.Mode, activeId = initial.ActiveId, recoveryReason=initial.Reason, recovered, showWelcome, startupTraceEnabled, tabTransfer=context.Transfers.PendingForTarget(this) };
+            case "window.initialized":
+                if (!ready || initialized) return false;
+                initialized = true;
+                preserveRecovery = false;
+                while (queued.TryDequeue(out var next)) SendOrQueue(next);
+                return true;
             case "startup.ready":
                 if (startupTraceEnabled) { StartupTrace.Mark(StartupStage.EditorRendered); return await StartupTrace.FlushAsync(); }
                 return false;
@@ -365,7 +450,7 @@ internal sealed class EditorWindow : Form
                 using (var dialog = new OpenFileDialog { Filter = UiLanguage.FileFilter(TextFileTypes.OpenFilter), Multiselect = true, RestoreDirectory = true, Title = UiLanguage.T("テキスト・ソースファイルを開く", "Open text or source files") })
                     if(dialog.ShowDialog(this) == DialogResult.OK) context.RouteFiles(dialog.FileNames, this, openEncoding);
                 return null;
-            case "recent.list": return context.Recent.List();
+            case "recent.list": return await Task.Run(() => context.Recent.List().Select(e => new { e.Id, e.Path, e.Name, e.OpenedAt, e.Exists }).ToArray());
             case "recent.open": context.RouteFiles([context.Recent.Resolve(args.GetProperty("id").GetString()!)],this);return true;
             case "recent.clear": context.Recent.Clear();return true;
             case "search.run":
@@ -423,7 +508,7 @@ internal sealed class EditorWindow : Form
                         // snapshot has actually committed, including all tabs.
                         if (await SessionStore.CommitRecovery(recoveryStore, recovery, recoveryOrder, sourceSessionFile)) sourceSessionFile = null;
                     }
-                    if(IsDisposed&&!preserveRecovery)RecoveryStore.Delete(recoveryFile);
+                    if(IsDisposed&&!preserveRecovery)RecoveryStore.Delete(this.recoveryFile);
                 }
                 finally { recoveryGate.Release(); }
                 return true;
@@ -454,6 +539,15 @@ internal sealed class EditorWindow : Form
                 return false;
             case "shell.open": var url = args.GetProperty("url").GetString()!; if(!SafeLinks.IsBrowserUrl(url))throw new IOException(UiLanguage.T("このリンクは開けません。", "This link cannot be opened.")); Process.Start(new ProcessStartInfo(url){UseShellExecute=true}); return true;
             case "association.register": Storage.RegisterAssociation(); Process.Start(new ProcessStartInfo(Storage.CurrentDefaultAppsSettingsUri()){UseShellExecute=true}); return true;
+            case "association.restoreBatch":
+                var confirmed = MessageBox.Show(this,
+                    UiLanguage.T("このアプリが残した .bat と .cmd の関連付けを解除します。修復すると、ダブルクリックでコマンドファイルが実行されます。続けますか？",
+                        "Remove this app’s old associations for .bat and .cmd? After repair, double-clicking a command file will run it."),
+                    AppInfo.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                return confirmed == DialogResult.Yes ? BatchAssociationRepair.Restore() : null;
+            case "association.openBatchSettings":
+                Process.Start(new ProcessStartInfo(BatchAssociationRepair.DefaultAppsUri) { UseShellExecute = true });
+                return true;
             case "context-menu.status": return ContextMenuRegistration.Status();
             case "context-menu.set": return ContextMenuRegistration.Set(args.GetProperty("enabled").GetBoolean());
             case "window.close":
@@ -563,7 +657,7 @@ internal sealed class EditorWindow : Form
     }
     private async Task PollFiles()
     {
-        if(!ready||pollBusy||IsDisposed)return;pollBusy=true;
+        if(!initialized||pollBusy||IsDisposed)return;pollBusy=true;
         try
         {
             // Start each check independently. A stalled remote drive must not hold

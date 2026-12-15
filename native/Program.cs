@@ -10,11 +10,84 @@ internal static class Program
     private static void Main(string[] args)
     {
         StartupTrace.EnableIfRequested(args);
-        ApplicationConfiguration.Initialize(); Storage.Initialize();
-        _ = Storage.LoadSettings(); // Apply the saved language before native startup dialogs.
+        // Installer and shell maintenance commands always run locally, even if
+        // the editor is open. Ordinary secondary launches only need the pipe.
+        if (args is ["--restore-batch-associations"] || args.Any(arg => arg is
+            "--context-menu-enable" or "--context-menu-disable" or "--register-only" or
+            "--register-quiet" or "--unregister-quiet" or "--repair" or "--record-installer"))
+        {
+            Storage.Initialize();
+            InitializeApplication();
+            _ = Storage.LoadSettings();
+            RunMaintenance(args);
+            return;
+        }
+
+        using var mutex = new Mutex(true, "Local\\" + PipeName, out var first);
+        if (!first)
+        {
+            ForwardToEditor(args);
+            return;
+        }
+        RunEditor(args);
+        mutex.ReleaseMutex();
+    }
+
+    private static void ForwardToEditor(string[] args)
+    {
+        StartupTrace.Mark(StartupStage.SecondaryInstance);
+        try
+        {
+            var message = PipeMessagePolicy.Encode(args.Select(a => a.StartsWith("--", StringComparison.Ordinal) ? a : Path.GetFullPath(a)).ToArray());
+            using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
+            StartupTrace.Mark(StartupStage.PipeConnectStart);
+            client.Connect(5000);
+            StartupTrace.Mark(StartupStage.PipeConnectComplete);
+            using var writer = new StreamWriter(client);
+            writer.WriteLine(message);
+        }
+        catch (Exception ex)
+        {
+            StartupTrace.Mark(StartupStage.PipeConnectFailed);
+            ShowForwardError(ex);
+        }
+        if (args.Contains("--startup-trace", StringComparer.Ordinal)) _ = StartupTrace.FlushAsync().GetAwaiter().GetResult();
+    }
+
+    private static void ShowForwardError(Exception ex)
+    {
+        ApplicationConfiguration.Initialize();
+        _ = Storage.LoadSettings();
+        MessageBox.Show(UiLanguage.T("起動中のMD-CSV Split Editorへファイルを渡せませんでした。\n", "Could not send the file to the running MD-CSV Split Editor.\n") + ex.Message, AppInfo.Title);
+    }
+
+    private static void RunEditor(string[] args)
+    {
+        Storage.Initialize();
         StartupTrace.Mark(StartupStage.StorageReady);
+        // Parsing settings (including JSON metadata on the first call) can
+        // run alongside WinForms and the fixed WebView runtime on the UI STA.
+        var settings = Task.Run(Storage.LoadSettings);
+        InitializeApplication();
+        using var context = new EditorContext(args, settings);
+        Application.Run(context);
+    }
+
+    private static void InitializeApplication()
+    {
+        ApplicationConfiguration.Initialize();
         Application.ThreadException += (_, e) => { Storage.Log(e.Exception); MessageBox.Show(UiLanguage.T("処理中にエラーが発生しました。\n", "An error occurred.\n") + e.Exception.Message, AppInfo.Title, MessageBoxButtons.OK, MessageBoxIcon.Error); };
         AppDomain.CurrentDomain.UnhandledException += (_, e) => { if(e.ExceptionObject is Exception ex) Storage.Log(ex); };
+    }
+
+    private static void RunMaintenance(string[] args)
+    {
+        if (args.Length == 1 && args[0] == "--restore-batch-associations")
+        {
+            try { Environment.ExitCode = BatchAssociationRepair.Restore().Length == 0 ? 0 : 2; }
+            catch (Exception error) { Storage.Log(error); Environment.ExitCode = 1; }
+            return;
+        }
         try
         {
             if(args.Contains("--context-menu-enable")){ContextMenuRegistration.Set(true);return;}
@@ -25,16 +98,6 @@ internal static class Program
             var record=Array.IndexOf(args,"--record-installer");if(record>=0){if(record+1>=args.Length)throw new IOException(UiLanguage.T("修復用ファイルがありません。", "The repair file is missing."));Maintenance.RecordInstaller(args[record+1]);return;}
         }
         catch(Exception ex){Storage.Log(ex);MessageBox.Show(ex.Message,AppInfo.Title,MessageBoxButtons.OK,MessageBoxIcon.Warning);Environment.ExitCode=1;return;}
-        using var mutex = new Mutex(true, "Local\\" + PipeName, out var first);
-        if (!first)
-        {
-            StartupTrace.Mark(StartupStage.SecondaryInstance);
-            try { var message=PipeMessagePolicy.Encode(args.Select(a=>a.StartsWith("--")?a:Path.GetFullPath(a)).ToArray()); using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out); StartupTrace.Mark(StartupStage.PipeConnectStart); client.Connect(5000); StartupTrace.Mark(StartupStage.PipeConnectComplete); using var writer = new StreamWriter(client); writer.WriteLine(message); }
-            catch (Exception ex) { StartupTrace.Mark(StartupStage.PipeConnectFailed); MessageBox.Show(UiLanguage.T("起動中のMD-CSV Split Editorへファイルを渡せませんでした。\n", "Could not send the file to the running MD-CSV Split Editor.\n") + ex.Message, AppInfo.Title); }
-            if (args.Contains("--startup-trace", StringComparer.Ordinal)) _ = StartupTrace.FlushAsync().GetAwaiter().GetResult();
-            return;
-        }
-        using var context = new EditorContext(args); Application.Run(context); context.Updates.Dispose(); mutex.ReleaseMutex();
     }
 }
 
@@ -43,24 +106,33 @@ internal sealed class EditorContext : ApplicationContext
     public bool ConfirmLargeFile(string path, IWin32Window? owner = null) => Storage.ApproveLargeFile(path, size =>
         MessageBox.Show(owner, UiLanguage.T($"このファイルは約{size / 1024.0 / 1024.0:N1} MiBあります。\n読み込みや編集に時間がかかり、メモリを多く使用する場合があります。\n\n開きますか？", $"This file is approximately {size / 1024.0 / 1024.0:N1} MiB. Opening or editing it may take time and use substantial memory.\n\nOpen it?"), UiLanguage.T("大きなファイルを開く", "Open large file"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
     public RecentFiles Recent { get; } = new(Path.Combine(Storage.Root,"recent.json"));
-    public UpdateService Updates { get; } = new();
+    private readonly Lazy<UpdateService> updates = new(() => new UpdateService());
+    public UpdateService Updates => updates.Value;
+    internal Task<Microsoft.Web.WebView2.Core.CoreWebView2Environment> WebEnvironment { get; }
     internal TabTransfers Transfers { get; }
     private readonly HashSet<EditorWindow> updateReady=[];
     private readonly System.Windows.Forms.Timer updateWatchdog=new(){Interval=3*60*1000};
     private bool preparingUpdate;
     private string? updateSession;
-    public AppSettings Settings { get; set; } = Storage.LoadSettings();
+    public AppSettings Settings { get; set; }
     public List<EditorWindow> Windows { get; } = [];
     private EditorWindow? lastActive;
     private readonly CancellationTokenSource cancellation = new();
     private Task? pipeTask;
     private bool contextDisposed;
     private bool initializing = true;
-    public EditorContext(string[] args)
+    public EditorContext(string[] args, Task<AppSettings> settings)
     {
-        Transfers=new TabTransfers(this);
         StartupTrace.Mark(StartupStage.ContextStart);
+        // Begin on the UI STA. File reads and window construction overlap
+        // browser startup, and every window uses the same fixed runtime/profile.
+        WebEnvironment = EditorWindow.CreateWebEnvironment();
+        Transfers=new TabTransfers(this);
         updateWatchdog.Tick+=(_,_)=>{if(preparingUpdate)AbortUpdate(UiLanguage.T("更新の準備が完了しなかったため中止しました。編集を続けられます。", "The update was cancelled because preparation did not finish. You can continue editing."));};
+        // Join before any localized prompts, restoration or file routing.
+        // The worker only reads settings and never dispatches to this thread.
+        Settings = settings.GetAwaiter().GetResult();
+        StartupTrace.Mark(StartupStage.SettingsReady);
         var restored = false;
         var sessionWarnings = new List<string>();
         var sessions = new Dictionary<string,SessionSnapshot>(StringComparer.OrdinalIgnoreCase);
@@ -116,15 +188,16 @@ internal sealed class EditorContext : ApplicationContext
         else if (!restored) AddWindow();
         if(Windows.Count==0)AddWindow();
         RouteNewDirectory(args, lastActive);
-        if (sessionWarnings.Count > 0) MessageBox.Show(UiLanguage.T("前回のタブの一部を開けませんでした。\n\n", "Some previously opened tabs could not be restored.\n\n") + string.Join("\n\n", sessionWarnings), AppInfo.Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         pipeTask = ListenPipe();
         initializing = false; StartupTrace.Mark(StartupStage.ContextReady);
+        if (sessionWarnings.Count > 0) MessageBox.Show(UiLanguage.T("前回のタブの一部を開けませんでした。\n\n", "Some previously opened tabs could not be restored.\n\n") + string.Join("\n\n", sessionWarnings), AppInfo.Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
     protected override void Dispose(bool disposing)
     {
         if(disposing&&!contextDisposed)
         {
             contextDisposed=true;Transfers.Dispose();
+            if (updates.IsValueCreated) updates.Value.Dispose();
             updateWatchdog.Stop();updateWatchdog.Dispose();cancellation.Cancel();
             // The pipe listener may still be unwinding from an asynchronous read.
             // Dispose its token source only after that operation has finished.
@@ -169,6 +242,8 @@ internal sealed class EditorContext : ApplicationContext
     public void RouteFiles(IEnumerable<string> paths, EditorWindow? origin, string? forceEncoding = null)
     {
         if(preparingUpdate)AbortUpdate();
+        var batch = paths.TryGetNonEnumeratedCount(out var count) && count > 1;
+        var recentPaths = new List<string>();
         foreach (var candidate in paths)
         {
             try
@@ -178,7 +253,7 @@ internal sealed class EditorContext : ApplicationContext
                 if (existing.Doc is not null)
                 {
                     if (initializing) StartupTrace.Mark(existing.Window.IsStartupTraceWindow ? StartupStage.CommandFileInTracedWindow : StartupStage.CommandFileInOtherWindow);
-                    existing.Window.BringForward(); existing.Window.Emit(new { type = "activate-document", id = existing.Doc.Id });
+                    existing.Window.BringForward(); existing.Window.ActivateDocument(existing.Doc.Id);
                     if (forceEncoding is not null) existing.Window.Emit(new { type = "encoding-open-existing", id = existing.Doc.Id, name = existing.Doc.Name });
                     continue;
                 }
@@ -204,14 +279,21 @@ internal sealed class EditorContext : ApplicationContext
                     continue;
                 }
                 if (initializing) StartupTrace.Mark(StartupStage.FileReadComplete);
-                Recent.Touch(path);
-                if (initializing) StartupTrace.Mark(StartupStage.RecentUpdated);
+                recentPaths.Add(path);
                 var target = Settings.OpenPolicy == "windows" || (origin ?? lastActive) is null ? AddWindow(new RecoveryData { Documents = [doc] }) : origin ?? lastActive!;
-                if (!target.Documents.ContainsKey(doc.Id)) target.AddDocument(doc);
+                if (!target.Documents.ContainsKey(doc.Id)) target.OpenDocument(doc, batch);
                 if (initializing) StartupTrace.Mark(target.IsStartupTraceWindow ? StartupStage.CommandFileInTracedWindow : StartupStage.CommandFileInOtherWindow);
                 target.BringForward();
             }
             catch (Exception ex) { Storage.Log(ex); MessageBox.Show(UiLanguage.T("ファイルを開けませんでした。\n", "Could not open the file.\n") + candidate + "\n\n" + ex.Message, AppInfo.Title, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        }
+        // Only one history write per open, after the file has reached the
+        // window. A locked history file must never prevent opening a document.
+        if (recentPaths.Count > 0)
+        {
+            try { Recent.TouchMany(recentPaths); }
+            catch (Exception ex) { Storage.Log(ex); }
+            if (initializing) StartupTrace.Mark(StartupStage.RecentUpdated);
         }
     }
     private void ShowBinary(string path, EditorWindow? origin)

@@ -7,7 +7,7 @@ namespace MdSplit;
 // account identifiers are written into the trace.
 internal enum StartupStage
 {
-    MainEntry, StorageReady, ContextStart, SessionsScanned, RecoveriesScanned,
+    MainEntry, StorageReady, ContextStart, SettingsReady, SessionsScanned, RecoveriesScanned,
     SessionsRestored, FileReadStart, FileReadComplete, RecentUpdated, ContextReady,
     WindowCreated, WindowShown, WebEnvironmentStart, WebEnvironmentReady,
     WebControllerReady, NavigationStart, NavigationComplete,
