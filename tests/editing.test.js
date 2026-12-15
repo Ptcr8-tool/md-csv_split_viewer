@@ -1,5 +1,5 @@
 import {test,expect} from 'vitest';
-import {lineAt,listLine,enterList,backspaceList,indentList,indentText,fenceInfo,patchCode,codeFence} from '../src/editing.js';
+import {lineAt,listLine,sourceLines,parseListLine,enterList,backspaceList,indentList,indentText,fenceInfo,patchCode,codeFence} from '../src/editing.js';
 const apply=(raw,c)=>raw.slice(0,c.from)+c.insert+raw.slice(c.to);
 
 test('empty list exit preserves surrounding CRLF and creates a paragraph boundary',()=>{
@@ -34,4 +34,16 @@ test('embedded closing fences expand only delimiters and keep following Markdown
 });
 test('an unfinished opening fence becomes editable code instead of a language suffix',()=>{
   const raw='```html',info=fenceInfo(raw,0,raw.length),c=patchCode(raw,info,info.contentFrom,info.contentTo,'text');expect(apply(raw,c)).toBe('```html\ntext');
+});
+
+test('sequential Markdown scans retain offsets, empty lines and list marker boundaries',()=>{
+  for(const raw of ['', 'a\n\n', '\r\r', '\r\n\r\n', '🙂\r- [ ] \n\t2. \r\n\n末尾', '- \r\n\r\n- \t']){
+    const lines=[...sourceLines(raw)];
+    expect(lines.map(l=>l.text+l.eol).join('')).toBe(raw);
+    expect(lines).toHaveLength(raw.split(/\r\n?|\n/).length);
+    for(const line of lines){
+      expect(line).toEqual(lineAt(raw,line.start));
+      expect(parseListLine(line)).toEqual(listLine(raw,line.start));
+    }
+  }
 });

@@ -16,8 +16,22 @@ export function lineAt(raw,position){
   const eol=end===raw.length?'':raw[end]==='\r'&&raw[end+1]==='\n'?'\r\n':raw[end];
   return {start,end,text:raw.slice(start,end),eol};
 }
+// Scan once for whole-document passes. Calling lineAt for every line
+// repeatedly searches through the entire file for the missing CR or LF.
+export function* sourceLines(raw){
+  let start=0;
+  for(const {index:end,0:eol} of raw.matchAll(/\r\n?|\n/g)){
+    yield {start,end,text:raw.slice(start,end),eol};
+    start=end+eol.length;
+  }
+  yield {start,end:raw.length,text:raw.slice(start),eol:''};
+}
+
 export function listLine(raw,position){
-  const line=lineAt(raw,position),m=/^([ \t]*)([-+*]|\d{1,9}[.)])(?:([ \t]+)|$)(?:\[([ xX])\](?:[ \t]+|$))?/.exec(line.text);
+  return parseListLine(lineAt(raw,position));
+}
+export function parseListLine(line){
+  const m=/^([ \t]*)([-+*]|\d{1,9}[.)])(?:([ \t]+)|$)(?:\[([ xX])\](?:[ \t]+|$))?/.exec(line.text);
   if(!m)return null;
   const indent=m[1],marker=m[2],prefix=m[0];
   return {...line,indent,marker,prefix,task:m[4]===undefined?null:m[4],contentFrom:line.start+prefix.length,content:line.text.slice(prefix.length)};

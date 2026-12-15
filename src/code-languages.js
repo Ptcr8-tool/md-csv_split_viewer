@@ -1,3 +1,4 @@
+import { LanguageDescription } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { highlightTree, classHighlighter } from '@lezer/highlight';
 
@@ -18,7 +19,14 @@ export const codePresets=[
   {id:'markdown',label:'Markdown',sample:'# 見出し\n\n- 項目'}
 ];
 const aliases={csharp:'C#',cs:'C#',bash:'Shell',sh:'Shell',shell:'Shell',ps1:'PowerShell',powershell:'PowerShell',yml:'YAML',md:'Markdown'};
+// "text" is also listed as a LaTeX extension, and fuzzy matching finds
+// "tex" inside "plaintext". Do not load TeX for an explicitly plain fence.
+const plainFence=name=>/^(?:text|plaintext)$/i.test(name);
+export function markdownFenceLanguage(name){
+  return plainFence(name)?null:LanguageDescription.matchLanguageName(languages,name,true);
+}
 export function codeLanguage(name){
+  if(plainFence(name))return null;
   const key=(aliases[name?.toLowerCase()]||name||'').toLowerCase();
   return languages.find(l=>l.name.toLowerCase()===key||l.alias.some(a=>a.toLowerCase()===key)||l.extensions.includes(key));
 }

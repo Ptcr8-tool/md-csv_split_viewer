@@ -167,6 +167,7 @@ internal static class Storage
         return new DocumentData
         {
             Id = id ?? Guid.NewGuid().ToString(), Path = path, Name = System.IO.Path.GetFileName(path),
+            ReadTimeUtc = info.LastWriteTimeUtc,
             Text = decoded.Text, SavedText = decoded.Text, Encoding = decoded.Encoding, SavedEncoding = decoded.Encoding,
             HasBom = decoded.HasBom, SavedHasBom = decoded.HasBom, EncodingGuessed = decoded.EncodingGuessed,
             EncodingNotice = decoded.EncodingNotice, Format = TextFileTypes.FormatFor(path), Fingerprint = Hash(bytes)
@@ -532,6 +533,8 @@ internal sealed class WhitespaceStyle
 }
 internal sealed class DocumentData
 {
+    // In-process only. Never trust timestamps supplied by a saved session or UI.
+    internal DateTime ReadTimeUtc { get; init; }
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string Text { get; set; } = "";
     public string SavedText { get; set; } = "";

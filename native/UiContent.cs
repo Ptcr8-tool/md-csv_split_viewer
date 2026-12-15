@@ -1,3 +1,8 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using System.Text.Unicode;
+
 namespace MdSplit;
 
 // Shared native window and system-registration title.
@@ -8,6 +13,26 @@ internal static class AppInfo
 
 internal static class UiContent
 {
+    // Only for native -> WebView JSON messages. DocumentModel uses text as
+    // the saved baseline when savedText is absent. Recovery files on disk
+    // must always retain their complete, independently readable schema.
+    internal static JsonSerializerOptions MessageJson { get; } = CreateMessageJson();
+    private static JsonSerializerOptions CreateMessageJson()
+    {
+        var resolver = new DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(info =>
+        {
+            if (info.Type != typeof(DocumentData)) return;
+            var saved = info.Properties.Single(property => property.Name == "savedText");
+            saved.ShouldSerialize = (instance, value) => ((DocumentData)instance).Text != (string?)value;
+        });
+        return new JsonSerializerOptions(Storage.Json)
+        {
+            Encoder = JavaScriptEncoder.Create(UnicodeRanges.All),
+            TypeInfoResolver = resolver
+        };
+    }
+
     public const string HostName = "app.mdsplit.local";
     public const string Origin = "https://" + HostName + "/";
     public const string EntryFileName = "index.html";
