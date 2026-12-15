@@ -1,0 +1,140 @@
+name: Verify public v1.1.4 to v1.1.5 update
+on:
+  push:
+    branches: ['verify/v1.1.5-update']
+permissions: {}
+jobs:
+  upgrade:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check the live release, install v1.1.4 and accept the in-app update
+        shell: powershell
+        run: |
+          $ExpectedSha256 = '90dabd6fc7ea5b8f347da90a6d876d31ae7f2352cfc49b475a2d2415c7875229'
+          # Windows PowerShell 5.1. For a new, disposable GitHub-hosted runner only.
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $repo = 'Ptcr8-tool/md-csv_split_viewer'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+              $env:GITHUB_REPOSITORY -ne $repo -or $env:OS -ne 'Windows_NT' -or -not $env:RUNNER_TEMP -or
+              -not [Environment]::Is64BitProcess -or [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+              throw 'Requires an isolated GitHub-hosted Windows x64 runner and Windows PowerShell STA.'
+          }
+          $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MD Split'
+          if ((Get-Process -Name 'MD-Split' -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $uninstall) -or
+              (Test-Path -LiteralPath 'HKCU:\Software\Classes\MD.Split.Markdown') -or
+              (Test-Path -LiteralPath 'HKCU:\Software\MD Split\Capabilities') -or
+              (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'MD Split'))) {
+              throw 'Existing app or data detected.'
+          }
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          $root = Join-Path $env:RUNNER_TEMP ('mdsplit-live-' + [guid]::NewGuid().ToString('N'))
+          [void](New-Item -Path $root -ItemType Directory)
+          $app = Join-Path $root 'Application'
+          $exe = Join-Path $app 'MD-Split.exe'
+          $settings = Join-Path $app 'Data\settings.json'
+          $old = Join-Path $root 'MD-Split-1.1.4-Setup.exe'
+          $next = 'MD-Split-1.1.5-Setup.exe'
+          $download = Join-Path $app "Data\Updates\1.1.5\$next"
+          $doc = Join-Path $root 'update-fixture.txt'
+          $marker = 'MD_SPLIT_LIVE_UPDATE_115'
+
+          function Test-Installed([string]$Version) {
+              $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $app 'MD-Split.dll'))
+              $reg = Get-ItemProperty -LiteralPath $uninstall
+              if ("$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -ne $Version -or
+                  $reg.InstallLocation -ne $app -or $reg.DisplayVersion -ne $Version) {
+                  throw "Expected v$Version in the isolated installation."
+              }
+          }
+
+          function Wait-Ui($Editor, [string]$Name, [switch]$Content) {
+              $until = [DateTime]::UtcNow.AddSeconds(90)
+              $cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+              $scope = [System.Windows.Automation.TreeScope]::Descendants
+              do {
+                  $Editor.Refresh()
+                  if ($Editor.HasExited) { throw 'The editor exited unexpectedly.' }
+                  try {
+                      if ($Editor.MainWindowHandle -ne [IntPtr]::Zero -and $Editor.MainWindowTitle.StartsWith('update-fixture.txt ')) {
+                          $win = [System.Windows.Automation.AutomationElement]::FromHandle($Editor.MainWindowHandle)
+                          if ($win -and $win.Current.ProcessId -eq $Editor.Id) {
+                              foreach ($item in $win.FindAll($scope, $cond)) {
+                                  if (-not $item.Current.IsOffscreen -and $item.Current.IsEnabled) { return $item }
+                              }
+                              if ($Content) {
+                                  foreach ($item in $win.FindAll($scope, [System.Windows.Automation.Condition]::TrueCondition)) {
+                                      if ($item.Current.IsOffscreen) { continue }
+                                      if ($item.Current.Name -and $item.Current.Name.Contains($Name)) { return $item }
+                                      $pattern = $null
+                                      if ($item.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern) -and
+                                          ([string]$pattern.DocumentRange.GetText(-1)).Contains($Name)) { return $item }
+                                  }
+                              }
+                          }
+                      }
+                  } catch [System.Windows.Automation.ElementNotAvailableException] { }
+                  Start-Sleep -Milliseconds 250
+              } while ([DateTime]::UtcNow -lt $until)
+              throw "Not visible in the fixture window: $Name"
+          }
+
+          # Verify the anonymous public release before opening the actual v1.1.4 app.
+          $release = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$repo/releases/latest" -TimeoutSec 40
+          $asset = @($release.assets | Where-Object { $_.name -ceq $next })
+          if ($release.tag_name -cne 'v1.1.5' -or $release.draft -or $release.prerelease -or $asset.Count -ne 1 -or
+              $asset[0].digest -ine "sha256:$ExpectedSha256" -or $asset[0].state -ne 'uploaded' -or
+              $asset[0].browser_download_url -cne "https://github.com/$repo/releases/download/v1.1.5/$next") {
+              throw 'The public latest release does not match the verified v1.1.5 installer.'
+          }
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$repo/releases/download/v1.1.4/MD-Split-1.1.4-Setup.exe" -OutFile $old -TimeoutSec 360
+          if ((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash -ine 'b94f926dec0212dccbec7643faa7504395c436e37d86c7f4cd3b94b8903a8e3f') {
+              throw 'The published v1.1.4 installer hash did not match.'
+          }
+          $installer = Start-Process -FilePath $old -ArgumentList @('/S', "/D=$app") -PassThru
+          if (-not $installer.WaitForExit(300000) -or $installer.ExitCode -ne 0) { throw 'Initial installation failed.' }
+          Test-Installed '1.1.4'
+          # A clean exit normally clears tabs, so the update itself must preserve this document.
+          [IO.File]::WriteAllText($settings, '{"language":"en","welcomeShown":true,"updateCheckDays":7,"sessionPolicy":"clear","theme":"light","fontSize":17}')
+          [IO.File]::WriteAllText($doc, $marker)
+          $before = Start-Process -FilePath $exe -ArgumentList ('"' + $doc + '"') -PassThru
+          [void](Wait-Ui $before 'MD-CSV Split Editor 1.1.5' -Content)
+          $button = Wait-Ui $before 'Update'
+          if ($button.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button) { throw 'Expected an Update button.' }
+          Write-Output 'PASS: Installed v1.1.4 opened the fixture and offered public v1.1.5.'
+          $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+          $until = [DateTime]::UtcNow.AddMinutes(10)
+          $windowId = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $before.Id)
+          $failed = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, 'Could not download or verify the update. You can continue editing.')
+          while (-not $before.WaitForExit(1000)) {
+              if ([DateTime]::UtcNow -gt $until) { throw 'The editor did not complete update preparation.' }
+              try {
+                  $win = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, $windowId)
+                  if ($win -and $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $failed)) { throw 'v1.1.4 reported a download or verification error.' }
+              } catch [System.Windows.Automation.ElementNotAvailableException] { }
+          }
+          if ($before.ExitCode -ne 0) { throw 'The old editor did not exit normally.' }
+          if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ine $ExpectedSha256) { throw 'The downloaded setup hash differs from the release.' }
+          Write-Output 'PASS: The app downloaded the exact published setup, verified it and closed for the update.'
+
+          # The script never manually starts the new version. Ignore short-lived registration helpers.
+          $until = [DateTime]::UtcNow.AddMinutes(6)
+          do {
+              $after = Get-Process -Name 'MD-Split' -ErrorAction SilentlyContinue | Where-Object {
+                  $_.Path -eq $exe -and ([string]$_.MainWindowTitle).StartsWith('update-fixture.txt ')
+              } | Select-Object -First 1
+              if ($after) { break }
+              Start-Sleep -Milliseconds 400
+          } while ([DateTime]::UtcNow -lt $until)
+          if (-not $after) { throw 'The installer did not reopen the editor with the expected document.' }
+          Test-Installed '1.1.5'
+          [void](Wait-Ui $after $marker -Content)
+          if (-not $after.CloseMainWindow() -or -not $after.WaitForExit(45000) -or $after.ExitCode -ne 0) { throw 'The new editor failed to close normally.' }
+          $prefs = [IO.File]::ReadAllText($settings) | ConvertFrom-Json
+          if ($prefs.language -ne 'en' -or $prefs.fontSize -ne 17 -or $prefs.theme -ne 'light' -or
+              $prefs.sessionPolicy -ne 'clear' -or $prefs.updateCheckDays -ne 7 -or [IO.File]::ReadAllText($doc) -cne $marker) {
+              throw 'Document or preferences changed during the update.'
+          }
+          Write-Output 'PASS: v1.1.5 automatically installed, reopened the original document and retained settings.'
