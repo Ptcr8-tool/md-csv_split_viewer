@@ -37,6 +37,23 @@ internal static class FeatureChecks
         recent.Touch(Path.Combine(root,"note-15.md"));assert(recent.List().Count==20&&recent.List()[0].Name=="note-15.md","opening again moves a file to the top without duplication");
         var saved=Path.Combine(root,"note-15.md");await File.WriteAllTextAsync(saved,"keep");assert(recent.Resolve(recent.List()[0].Id)==saved&&recent.List()[0].Exists,"history resolves only a retained id and reports missing files");
         var rejected=false;try{recent.Resolve("../../unknown.md");}catch(IOException){rejected=true;}assert(rejected,"arbitrary recent-file paths are not accepted");recent.Clear();assert(recent.List().Count==0&&File.Exists(saved),"clearing history leaves the file intact");
+        recent.TouchMany([saved, preview, saved, atomicFile]);
+        assert(recent.List().Select(entry => entry.Path).SequenceEqual([atomicFile, saved, preview]), "batch history matches individual opens including duplicates");
+        using (var history = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(root, "history", "recent.json"))))
+            assert(history.RootElement.EnumerateArray().All(entry => !entry.TryGetProperty("exists", out _)), "history writes do not probe the availability of old paths");
+        var diskDoc = Storage.ReadFile(atomicFile);
+        assert(diskDoc.ReadTimeUtc == File.GetLastWriteTimeUtc(atomicFile) && !JsonSerializer.SerializeToElement(diskDoc, Storage.Json).TryGetProperty("readTimeUtc", out _), "file watches reuse metadata without persisting timestamps or trusting restored values");
+        var baseline = "日本語のファイル🙂\r\n<text>\u0000";
+        var clean = new DocumentData { Text = baseline, SavedText = baseline };
+        var dirty = new DocumentData { Text = "未保存", SavedText = baseline };
+        var payload = JsonSerializer.Serialize(new { documents = new[] { clean, dirty } }, UiContent.MessageJson);
+        using (var message = JsonDocument.Parse(payload))
+        {
+            var docs = message.RootElement.GetProperty("documents");
+            assert(!docs[0].TryGetProperty("savedText", out _) && docs[0].GetProperty("text").GetString() == baseline && payload.Contains("日本語"), "WebView sends one copy of unchanged text and preserves Unicode");
+            assert(docs[1].GetProperty("savedText").GetString() == baseline && docs[1].GetProperty("text").GetString() == dirty.Text, "WebView retains distinct saved and edited text");
+        }
+        assert(JsonSerializer.SerializeToElement(clean, Storage.Json).GetProperty("savedText").GetString() == baseline, "web payload optimization does not affect persisted recovery files");
         var legacy=Path.Combine(root,"legacy");var target=Path.Combine(root,"install","Data");Directory.CreateDirectory(Path.Combine(legacy,"Images","doc"));Directory.CreateDirectory(Path.Combine(legacy,"Recovery"));Directory.CreateDirectory(target);
         assert(Storage.ResolveImage(new DocumentData{Path=Path.Combine(root,"note.md")},"file://untrusted.example/share/image.png")==null,"Markdown images cannot initiate UNC network authentication");
         assert(Storage.ResolveImage(new DocumentData{Path=Path.Combine(root,"note.md")},"%5C%5Cuntrusted.example%5Cshare%5Cimage.png")==null,"encoded network image paths are rejected after decoding");

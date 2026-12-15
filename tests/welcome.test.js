@@ -1,5 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {welcomeDocument} from '../src/welcome.js';
+import {codeLanguage,markdownFenceLanguage} from '../src/code-languages.js';
 import {DocumentModel} from '../src/document.js';
 import {parseMarkdown} from '../src/render.js';
 import {setUiLanguage} from '../src/i18n.js';
@@ -11,6 +12,13 @@ const visit=node=>{nodes.push(node);for(const child of node.children||[])visit(c
 visit(tree);
 
 describe('editable welcome guide',()=>{
+  it('keeps text samples plain in both panes without disabling the real syntax highlighters',()=>{
+    for(const resolve of [codeLanguage,markdownFenceLanguage]){
+      for(const plain of ['text','PlainText'])expect(resolve(plain)).toBeNull();
+      for(const [tag,name] of [['tex','LaTeX'],['latex','LaTeX'],['html','HTML'],['javascript','JavaScript']])
+        expect(resolve(tag)?.name).toBe(name);
+    }
+  });
   it('opens a fresh English guide when English is selected, without changing an existing guide',()=>{
     const original=welcomeDocument();
     try {

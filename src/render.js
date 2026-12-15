@@ -5,7 +5,7 @@ import { gfm } from 'micromark-extension-gfm';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { decodeNamedCharacterReference } from 'decode-named-character-reference';
 import { textMap, difference, normalized, lfToRaw, preferredEol } from './document.js';
-import {fenceInfo,listLine,lineAt} from './editing.js';
+import {fenceInfo,listLine,parseListLine,sourceLines} from './editing.js';
 import {codeHighlights,codePresets} from './code-languages.js';
 import {whitespaceMark,lineBreakAppearance} from './whitespace.js';
 import {safeMarkdownUrl} from './url-policy.js';
@@ -16,8 +16,12 @@ export function parseMarkdown(source,editable=false) {
   let tree=parse(source);
   if(editable){
     const blocked=[];const visit=node=>{if(node.type==='code'||node.type==='html')blocked.push([node.position.start.offset,node.position.end.offset]);for(const child of node.children||[])visit(child);};visit(tree);
-    const points=[];let at=0;
-    while(at<source.length){const line=lineAt(source,at),item=listLine(source,at);if(item&&!item.content.trim()&&/[ \t]$/.test(line.text)&&!blocked.some(([a,b])=>at>=a&&at<b))points.push(line.end);if(!line.eol)break;at=line.end+line.eol.length;}
+    const points=[];
+    for(const line of sourceLines(source)){
+      if(!/[ \t]$/.test(line.text))continue;
+      const item=parseListLine(line);
+      if(item&&!item.content.trim()&&!blocked.some(([a,b])=>line.start>=a&&line.start<b))points.push(line.end);
+    }
     if(points.length){
       let sentinel='\uFDD0';while(source.includes(sentinel))sentinel+='\uFDD0';
       let text='',last=0;for(const point of points){text+=source.slice(last,point)+sentinel;last=point;}text+=source.slice(last);tree=parse(text);
@@ -89,9 +93,7 @@ export class RichRenderer {
     const activeCode=sweep(this.codeBlocks.map(c=>({from:c.from,to:c.to-1})));
     const childrenByParent=new Map(),itemsByList=new Map();
     const existing=new Set(this.leaves.filter(l=>l.from===l.to).map(l=>l.from));
-    let at=0;
-    while(at<=this.source.length){
-      const line=lineAt(this.source,at);
+    for(const line of sourceLines(this.source)){
       const plain=/^[ \t]*$/.test(line.text);
       const quoted=/^ {0,3}(?:>[ \t]?)+[ \t]*$/.test(line.text);
       const position=line.end;
@@ -118,8 +120,6 @@ export class RichRenderer {
         let lo=0,hi=children.length;while(lo<hi){const mid=(lo+hi)>>>1;if(Number(children[mid].dataset.from)<=position)lo=mid+1;else hi=mid;}
         parent.insertBefore(blank,children[lo]||null);
       }
-      if(!line.eol)break;
-      at=line.end+line.eol.length;
     }
     this.leaves.sort((a,b)=>a.from-b.from||a.to-b.to);
   }
