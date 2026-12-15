@@ -6,7 +6,7 @@ READMEやメモの作成、AIから受け取ったMarkdownの確認、Discordの
 
 ![Markdownの原文と展開表示を並べた画面。見出しナビから移動し、左右どちらからも編集できます](docs/screenshots/01-markdown-split.png)
 
-**最新版 v1.1.4**：CSV・TSVの行の高さと折りたたみ、大きな表の表示、検索結果のハイライトを改善しました。[v1.1.4 の変更点](https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/tag/v1.1.4)
+**[最新版 v1.1.5](https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/tag/v1.1.5)** では、初回起動とファイルを開く処理を高速化しました。検索結果の文字色を改善し、.bat・.cmd の関連付けを修復する機能とバグ報告ボタンを追加しました。
 
 [ダウンロード](#download) · [対応ファイル](#formats) · [Markdown](#markdown) · [CSV・TSV](#csv-tsv) · [Discord](#discord) · [表示と設定](#appearance)
 
@@ -32,6 +32,7 @@ READMEやメモの作成、AIから受け取ったMarkdownの確認、Discordの
 <!-- downloads:start -->
 | バージョン | 対応環境 | ダウンロード | 主な内容 |
 |---|---|---|---|
+| 1.1.5 | Windows 10／11・x64 | [⬇ Setup.exe](https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/download/v1.1.5/MD-Split-1.1.5-Setup.exe) | 起動の高速化、.bat・.cmd の関連付け修復、検索の文字色、バグ報告 |
 | 1.1.4 | Windows 10／11・x64 | [⬇ Setup.exe](https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/download/v1.1.4/MD-Split-1.1.4-Setup.exe) | CSV・TSVの表示と検索結果の強調を改善 |
 | 1.1.3 | Windows 10／11・x64 | [⬇ Setup.exe](https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/download/v1.1.3/MD-Split-1.1.3-Setup.exe) | Markdownの改行・プレビュー表示を修正 |
 | 1.1.1 | Windows 10／11・x64 | [⬇ Setup.exe](https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/download/v1.1.1/MD-Split-1.1.1-Setup.exe) | CSV・TSV のセル操作と右クリックメニューを改善 |
@@ -72,7 +73,9 @@ READMEやメモの作成、AIから受け取ったMarkdownの確認、Discordの
 
 Windows では、`.py`・`.pyw` は本アプリの既定アプリ候補に登録します。実際に既定にするかは Windows の「既定のアプリ」で選べます。登録だけで既定アプリが変更されたり、コマンドラインからの実行ができなくなったりすることはありません。
 
-`.bat`・`.cmd`・`.ps1` などは実行動作を優先し、本アプリを既定アプリ候補に登録しません。更新時は以前登録された本アプリの候補も取り除きます。アプリ内の「開く」や、設定で有効にした右クリックメニューからの編集は引き続き利用できます。Windows の既定アプリと他のアプリの候補は変更しません。すでに本アプリが既定に選ばれている場合や関連付けが壊れている場合、更新による自動修復は行いません。Windows 側の設定を確認してください。アイコンの設定と、ダブルクリック時に実行するアプリの設定は別です。
+`.bat`・`.cmd`・`.ps1` などは、本アプリを既定アプリの候補に登録しません。更新時は本アプリが以前登録した候補も取り除きます。編集するには、アプリ内の「開く」かエクスプローラーの右クリックメニューを使います。
+
+**.bat・.cmd が本アプリで開いてしまう場合**は、「設定」→「Windowsの既定アプリ」→「.bat・.cmd をコマンドプロンプトに戻す」を選んでください。確認後、本アプリによる関連付けだけを解除します。更新しただけでは既定アプリは変わりません。復元を確認できなかった場合は、表示されたボタンからWindowsの設定を確認できます。
 
 対応拡張子には `.py` を含む拡張子入りの書類アイコンを用意しています。アイコンは拡張子に設定するため、別のアプリが既定の場合でも見た目が変わります。既存のユーザー独自アイコンは上書きせず、アンインストール時は本アプリが設定したアイコンだけを取り除きます。設定の反映には Explorer のアイコンキャッシュの更新が必要になる場合があります。
 
@@ -219,7 +222,7 @@ Ctrl+Shift+N または上部の＋ボタンの右クリックでも、種類と�
 
 ![CSVの検索結果を原文と表の両方で黄色に強調した画面](docs/screenshots/08-csv-search.png)
 
-検索では、現在一致している文字を黄色で強調します。Markdown・CSV・TSVでは原文と展開表示の両方で対応する箇所を確認できます。
+Markdown・CSV・TSVでは、現在の検索結果を原文と展開表示の両方で黄色く強調します。[ダークテーマでの表示例](docs/screenshots/extras/13-csv-search-dark.png)のように、原文を選択している間も黄色い背景の文字は濃い色で表示します。
 
 Ctrl+Fで検索、Ctrl+Hで置換します。「正規表現」をオンにすると、改行、数字、URL、文字の並べ替えなどをまとめて扱えます。アプリ内では記法の一覧と使用例を別々に確認できます。使用例の「連続する改行を1つに」を選ぶと、CRLF・LF・CRの改行が混在していても、連続部分の最初の改行コードを残して置換できます。Windows版は.NET、ブラウザー版はJavaScriptの正規表現を使用するため、一部の記法と文字の判定は異なります。
 
@@ -236,11 +239,15 @@ Ctrl+Fで検索、Ctrl+Hで置換します。「正規表現」をオンにす�
 
 Windows版では、タブをドラッグして同じウィンドウ内で並べ替えたり、アプリのウィンドウ外へ移動して別ウィンドウに分けたりできます。別ウィンドウのタブ欄にドロップすると、そのウィンドウへ移動できます。移動先のタブ欄が隠れている場合は「タブ」ボタンにもドロップできます。ウィンドウの大きさ・位置・最大化状態は、正常に閉じたときの状態を次回起動時に復元します。
 
+## バグを報告する
+
+「ヘルプ」→「バグを報告」→[「GitHubで報告の下書きを開く」](docs/screenshots/extras/14-report-bug.png)を選びます。バージョンと利用環境が下書きに入り、開いている文書の内容やファイル名は入りません。起きたこと、再現手順、期待した動作を記入してください。GitHubに投稿すると内容が公開されます。投稿前に個人情報や機密情報が含まれていないか確認してください。
+
 ## 更新とアンインストール
 
 起動時の更新確認は **なし／毎回／1日／7日／30日／指定した日数** から選べます。公開されたGitHub Releasesへバックグラウンドで問い合わせ、新しい版がある場合に確認します。更新を選んだ後にダウンロードし、署名・サイズ・SHA-256などの検証に成功したファイルだけを使用します。
 
-v1.0.2以前から最新版へ更新する場合は、[最新版のセットアップ](https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/download/v1.1.4/MD-Split-1.1.4-Setup.exe)を手動でダウンロードし、アプリを終了して実行してください。v1.0.3からはアプリ内の更新確認も利用でき、GitHub Actionsが発行したビルド出所証明を使って更新ファイルを検証します。これはWindowsの発行元証明書とは別のもので、SmartScreenの警告を解消するものではありません。
+v1.0.3以降では「ヘルプ」→「今すぐ更新を確認」から更新できます。GitHub Actionsが発行したビルド出所証明で更新ファイルを検証します。v1.0.2以前の方は[最新版のセットアップ](https://github.com/Ptcr8-tool/md-csv_split_viewer/releases/download/v1.1.5/MD-Split-1.1.5-Setup.exe)をダウンロードし、アプリを終了して実行してください。
 
 更新先へ接続できない場合は、小さな通知で知らせて編集を続けられます。セットアップ自体はネットワークへ接続しませんが、アプリの更新確認・ダウンロード、URL画像の表示、外部リンクを開く操作では通信が発生します。
 
@@ -248,9 +255,9 @@ v1.0.2以前から最新版へ更新する場合は、[最新版のセットア�
 
 ## 確認状況と資料
 
-掲載画像は v1.1.4 を Chromium で起動し、サンプル文書を使って撮影しました。大きな表の確認画面、行数の表示設定、セルの折りたたみ、Markdownの検索は [追加のスクリーンショット](docs/screenshots/extras) から確認できます。
+掲載画像はサンプル文書を使い、Chromiumで撮影しました。[追加のスクリーンショット](docs/screenshots/extras)には大きな表の確認画面、行数の表示設定、セルの折りたたみ、Markdownの検索もあります。画像01〜12はv1.1.4、13・14はv1.1.5の画面です。
 
-v1.1.4 は GitHub Actions の Windows 環境で、インストール・修復・アンインストールと、v1.0.2・v1.0.3・v1.1.0・v1.1.1 からの更新を検証しています。[配布時の検証結果](https://github.com/Ptcr8-tool/md-csv_split_viewer/actions/runs/46455485020)
+v1.1.5 は GitHub Actions の Windows 環境で、インストール・修復・アンインストールと、v1.0.2・v1.0.3・v1.1.0・v1.1.1・v1.1.4 からの更新を検証しました。[配布時の検証結果](https://github.com/Ptcr8-tool/md-csv_split_viewer/actions/runs/49555918740)
 
 [変更履歴](CHANGELOG.md) · [安全性と更新処理](SECURITY.md) · [検証結果](VALIDATION.md) · [ビルド・配布手順](docs/Releasing.md) · [第三者ライセンス](THIRD_PARTY_NOTICES.txt)
 
