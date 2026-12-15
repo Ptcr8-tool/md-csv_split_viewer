@@ -30,3 +30,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not build the updater compatibility prob
 $override = if ($AssumeOlderForTest) { '0.0.0' } else { '-' }
 & dotnet (Join-Path $app 'LegacyUpdaterProbe.dll') $candidate $proof $CandidateVersion (Join-Path $root 'Updates') $override $OldVersion
 if ($LASTEXITCODE -ne 0) { throw "The shipped v$OldVersion updater rejected the candidate or its provenance." }
+
+# Each probe installs into its own directory on the same disposable runner.
+# Since v1.1.1, a fresh install claims Explorer verbs by default. Leaving an
+# earlier install behind can open a modal conflict dialog even in silent setup.
+$uninstaller = Start-Process -FilePath (Join-Path $app 'Uninstall.exe') -ArgumentList '/S' -PassThru
+if (-not $uninstaller.WaitForExit(180000) -or $uninstaller.ExitCode -ne 0) { throw "Could not uninstall the v$OldVersion probe." }
+$deadline = [DateTime]::UtcNow.AddMinutes(3)
+while ((Test-Path -LiteralPath $app) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Seconds 1 }
+if (Test-Path -LiteralPath $app) { throw "The v$OldVersion probe installation was not removed." }
+Write-Output "PASS: removed the isolated v$OldVersion installation before the next updater check."
