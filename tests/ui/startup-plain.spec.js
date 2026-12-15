@@ -86,3 +86,54 @@ test('starting with a new text file creates the editor once',async({page})=>{
   await expect(page.locator('.tab.active .tab-name')).toHaveText('無題.txt');
   expect(await page.evaluate(()=>window._editorCreations)).toBe(1);
 });
+
+test('the first Windows guide is ready before queued opens and avoids a second settings write',async({page})=>{
+  await page.addInitScript(()=>{
+    const listeners=[];
+    window._startupCalls=[];
+    window.chrome=window.chrome||{};
+    window.chrome.webview={addEventListener(type,fn){if(type==='message')listeners.push(fn);},postMessage(message){
+      const {method,id}=message;
+      window._startupCalls.push({method,ready:!!document.querySelector('#source .cm-content')&&!!document.querySelector('#preview h1')});
+      const result=method==='bootstrap'?{settings:{language:'ja',theme:'light',welcomeShown:true,updateCheckDays:-1},showWelcome:true,documents:[]}:true;
+      setTimeout(()=>listeners.forEach(fn=>fn({data:{replyTo:id,result}})),0);
+    }};
+  });
+  await page.goto('/');await page.waitForFunction(()=>window.__mdSplit?.editor());
+  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
+  await expect(page.locator('.tab-name')).toHaveCount(1);
+  const calls=await page.evaluate(()=>window._startupCalls);
+  expect(calls.filter(c=>c.method==='window.initialized')).toEqual([{method:'window.initialized',ready:true}]);
+  expect(calls.filter(c=>c.method==='document.register')).toHaveLength(1);
+  expect(calls.some(c=>c.method==='settings.set')).toBe(false);
+  expect(calls.slice(0,calls.findIndex(c=>c.method==='window.initialized')).filter(c=>c.method==='window.title')).toHaveLength(1);
+});
+
+test('a native batch creates only the final editor and keeps existing paths and unsaved text',async({page})=>{
+  await page.addInitScript(()=>{
+    const listeners=[];
+    window._startupCalls=[];
+    window.emitFromHost=data=>listeners.forEach(fn=>fn({data}));
+    window.chrome=window.chrome||{};
+    window.chrome.webview={addEventListener(type,fn){if(type==='message')listeners.push(fn);},postMessage(message){
+      const {method,id}=message;
+      window._startupCalls.push(method);
+      const result=method==='bootstrap'?{settings:{welcomeShown:true,updateCheckDays:-1},documents:[{id:'11111111-1111-4111-8111-111111111111',name:'first.txt',path:'C:\\first.txt',text:'draft',savedText:'old'}]}:true;
+      setTimeout(()=>window.emitFromHost({replyTo:id,result}),0);
+    }};
+  });
+  await page.goto('/');await page.waitForFunction(()=>window.__mdSplit?.editor());
+  await page.evaluate(()=>window.emitFromHost({type:'files-opened',documents:[
+    {id:'22222222-2222-4222-8222-222222222222',name:'second.md',path:'C:\\second.md',text:'# Second'},
+    {id:'33333333-3333-4333-8333-333333333333',name:'third.txt',path:'C:\\third.txt',text:'third'},
+    {id:'11111111-1111-4111-8111-111111111111',name:'FIRST.txt',path:'C:\\FIRST.txt',text:'old'}
+  ]}));
+  await expect(page.locator('.tab-name')).toHaveCount(3);
+  await expect(page.locator('.tab.active .tab-name')).toContainText('first.txt');
+  expect(await page.evaluate(()=>window.__mdSplit.getText())).toBe('draft');
+  const calls=await page.evaluate(()=>window._startupCalls);
+  expect(calls.filter(method=>method==='window.title')).toHaveLength(2);
+  expect(calls).not.toContain('document.register');
+  await page.locator('.tab-name').filter({hasText:'second.md'}).click();
+  await expect(page.locator('#preview h1')).toContainText('Second');
+});

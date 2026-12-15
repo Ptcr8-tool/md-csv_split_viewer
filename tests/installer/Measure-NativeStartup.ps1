@@ -1,20 +1,22 @@
 param(
-    [Parameter(Mandatory=$true)][string]$NormalPayload,
-    [Parameter(Mandatory=$true)][string]$ReadyToRunPayload,
+    [Parameter(Mandatory=$true)][Alias('BaselinePayload')][string]$NormalPayload,
+    [Parameter(Mandatory=$true)][Alias('CandidatePayload')][string]$ReadyToRunPayload,
     [Parameter(Mandatory=$true)][string]$Runtime,
     [Parameter(Mandatory=$true)][string]$ReportPath,
-    [ValidateRange(3,10)][int]$Samples = 5
+    [ValidateRange(3,10)][int]$Samples = 5,
+    [switch]$CompareRevisions
 )
 $ErrorActionPreference = 'Stop'
 # Never run this benchmark against a user's machine or installation.
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:OS -ne 'Windows_NT' -or -not $env:RUNNER_TEMP) { throw 'An isolated GitHub-hosted Windows runner is required.' }
 if ((Get-Process -Name 'MD-Split' -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'MD Split')) -or (Test-Path -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MD Split')) { throw 'Existing application or installation found; refusing the benchmark.' }
-$payloads = @{
-    normal = (Resolve-Path -LiteralPath $NormalPayload).Path
-    r2r = (Resolve-Path -LiteralPath $ReadyToRunPayload).Path
-}
+$variants = if ($CompareRevisions) { @('baseline','candidate') } else { @('normal','r2r') }
+$formats = if ($CompareRevisions) { @('welcome','md','csv') } else { @('txt','log','py','md') }
+$payloads = @{}
+$payloads[$variants[0]] = (Resolve-Path -LiteralPath $NormalPayload).Path
+$payloads[$variants[1]] = (Resolve-Path -LiteralPath $ReadyToRunPayload).Path
 $runtimePath = (Resolve-Path -LiteralPath $Runtime).Path
-foreach ($payload in @($payloads.normal, $payloads.r2r)) {
+foreach ($payload in $payloads.Values) {
     if (-not (Test-Path -LiteralPath (Join-Path $payload 'MD-Split.exe') -PathType Leaf) -or -not (Test-Path -LiteralPath (Join-Path $payload 'wwwroot/index.html') -PathType Leaf)) { throw 'A complete published payload is required.' }
     if ((Test-Path -LiteralPath (Join-Path $payload 'Data')) -or (Test-Path -LiteralPath (Join-Path $payload 'WebView2Runtime'))) { throw 'Payload must not contain a profile or runtime.' }
 }
@@ -31,7 +33,7 @@ try {
     # Determine exactly which published bytes differ. Keep runtime and profile in
     # one fixed location, and replace only build differences after clean shutdown.
     $inventories = @{}
-    foreach ($variant in @('normal','r2r')) {
+    foreach ($variant in $variants) {
         $base = $payloads[$variant]
         $map = @{}
         foreach ($file in @(Get-ChildItem -LiteralPath $base -File -Recurse)) {
@@ -40,22 +42,21 @@ try {
         }
         $inventories[$variant] = $map
     }
-    $different = @((@($inventories.normal.Keys) + @($inventories.r2r.Keys)) | Sort-Object -Unique | Where-Object {
-        -not $inventories.normal.ContainsKey($_) -or -not $inventories.r2r.ContainsKey($_) -or $inventories.normal[$_] -ne $inventories.r2r[$_]
+    $left = $inventories[$variants[0]]
+    $right = $inventories[$variants[1]]
+    $different = @((@($left.Keys) + @($right.Keys)) | Sort-Object -Unique | Where-Object {
+        -not $left.ContainsKey($_) -or -not $right.ContainsKey($_) -or $left[$_] -ne $right[$_]
     })
     if ($different.Count -eq 0) { throw 'The two published payloads are identical; no comparison is possible.' }
-    if (@($different | Where-Object { $_ -match '^wwwroot[\\/]' }).Count -gt 0) { throw 'The web assets differ between variants.' }
+    if (-not $CompareRevisions -and @($different | Where-Object { $_ -match '^wwwroot[\\/]' }).Count -gt 0) { throw 'The web assets differ between variants.' }
 
-    Copy-Item -LiteralPath $payloads.normal -Destination $app -Recurse
+    Copy-Item -LiteralPath $payloads[$variants[0]] -Destination $app -Recurse
     Copy-Item -LiteralPath $runtimePath -Destination (Join-Path $app 'WebView2Runtime') -Recurse
     foreach ($sid in @('*S-1-15-2-2:(OI)(CI)(RX)', '*S-1-15-2-1:(OI)(CI)(RX)')) {
         & (Join-Path $env:WINDIR 'System32/icacls.exe') (Join-Path $app 'WebView2Runtime') /grant $sid /T /Q | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Could not grant runtime read access.' }
     }
-    [void][IO.Directory]::CreateDirectory($data)
-    [IO.File]::WriteAllText((Join-Path $data 'settings.json'), '{"welcomeShown":true,"updateCheckDays":-1,"sessionPolicy":"clear","openPolicy":"tabs"}', [Text.UTF8Encoding]::new($false))
-
-    $active = 'normal'
+    $active = $variants[0]
     function Select-Variant([string]$Variant) {
         if ($script:active -eq $Variant) { return }
         if (Get-Process -Name 'MD-Split' -ErrorAction SilentlyContinue) { throw 'Editor is still running before variant switch.' }
@@ -80,13 +81,58 @@ try {
         } while ([DateTime]::UtcNow -lt $deadline)
         throw 'Fixed WebView2 runtime did not exit after closing the editor.'
     }
+    function Move-TestProfile([string]$Source, [string]$Destination) {
+        # After shutdown Windows may briefly retain handles to the cache.
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while ($true) {
+            try { [IO.Directory]::Move($Source, $Destination); return }
+            catch {
+                if ([DateTime]::UtcNow -ge $deadline) { throw }
+                Start-Sleep -Milliseconds 200
+            }
+        }
+    }
+    function Measure-Forward([string]$Path) {
+        # Use the ordinary launch path (no diagnostics on the second process).
+        $name = [IO.Path]::GetFileName($Path)
+        if ($process.MainWindowTitle.Contains($name)) { throw 'Forwarded file was already active.' }
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $sender = Start-Process -FilePath (Join-Path $app 'MD-Split.exe') -ArgumentList ('"' + $Path + '"') -PassThru
+        do {
+            $process.Refresh()
+            if ($process.HasExited) { throw 'Primary process exited during file forwarding.' }
+            if ($process.MainWindowTitle.Contains($name)) {
+                $elapsed = [Math]::Round($clock.Elapsed.TotalMilliseconds,2)
+                if (-not $sender.WaitForExit(10000) -or $sender.ExitCode -ne 0 -or -not $process.Responding) { throw 'File forwarding did not complete normally.' }
+                return $elapsed
+            }
+            Start-Sleep -Milliseconds 5
+        } while ($clock.Elapsed.TotalSeconds -lt 20)
+        throw 'The forwarded document did not become the active tab.'
+    }
     function Measure-One([string]$Variant, [string]$Format, [string]$File, [bool]$Warmup, [int]$Round) {
         if (Get-Process -Name 'MD-Split' -ErrorAction SilentlyContinue) { throw 'Editor was not fully stopped before measurement.' }
         Select-Variant $Variant
+        $welcome = $Format -eq 'welcome'
+        $arguments = @('--startup-trace')
+        # Keep separate warm WebView caches at the same path for each revision.
+        # Every welcome run instead starts with only the installer language.
+        $savedProfile = Join-Path $root "profile-$Variant"
+        if ($welcome) {
+            [void][IO.Directory]::CreateDirectory($data)
+            [IO.File]::WriteAllText((Join-Path $data 'install-language.txt'), 'ja')
+        } else {
+            if ($CompareRevisions -and (Test-Path -LiteralPath $savedProfile)) { Move-TestProfile $savedProfile $data }
+            if (-not (Test-Path -LiteralPath $data)) {
+                [void][IO.Directory]::CreateDirectory($data)
+                [IO.File]::WriteAllText((Join-Path $data 'settings.json'), '{"welcomeShown":true,"updateCheckDays":-1,"sessionPolicy":"clear","openPolicy":"tabs"}', [Text.UTF8Encoding]::new($false))
+            }
+            $arguments += '"' + $File + '"'
+        }
         # The root is unique to this disposable hosted-runner test.
         Get-ChildItem -LiteralPath $data -Filter 'startup-trace-*.json' -File | Remove-Item -Force
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        $script:process = Start-Process -FilePath (Join-Path $app 'MD-Split.exe') -ArgumentList @('--startup-trace', ('"' + $File + '"')) -PassThru
+        $script:process = Start-Process -FilePath (Join-Path $app 'MD-Split.exe') -ArgumentList $arguments -PassThru
         $deadline = [DateTime]::UtcNow.AddSeconds(90)
         $trace = $null
         $observed = $null
@@ -104,8 +150,11 @@ try {
             Start-Sleep -Milliseconds 50
         } while ([DateTime]::UtcNow -lt $deadline)
         if (-not $trace) { throw 'Editor did not render within the timeout.' }
-        if ($trace.schemaVersion -ne 1 -or $trace.windowScope -ne 'first-created' -or $null -eq $trace.processToMainMs -or $trace.processToMainMs -lt 0 -or $trace.elapsedFromMainMs.PSObject.Properties['SecondaryInstance'] -or $trace.elapsedFromMainMs.PSObject.Properties['RestoredWindowPresent'] -or -not $trace.elapsedFromMainMs.PSObject.Properties['SingleCommandFile'] -or -not $trace.elapsedFromMainMs.PSObject.Properties['CommandFileInTracedWindow']) { throw 'Trace does not describe the requested cold-process single-file window.' }
-        foreach ($stage in @('MainEntry','FileReadStart','FileReadComplete','WindowCreated','WindowShown','WebEnvironmentStart','WebEnvironmentReady','WebControllerReady','NavigationStart','BootstrapReady','EditorRendered')) {
+        if ($trace.schemaVersion -ne 1 -or $trace.windowScope -ne 'first-created' -or $null -eq $trace.processToMainMs -or $trace.processToMainMs -lt 0 -or $trace.elapsedFromMainMs.PSObject.Properties['SecondaryInstance'] -or $trace.elapsedFromMainMs.PSObject.Properties['RestoredWindowPresent']) { throw 'Trace does not describe a new primary window.' }
+        $required = @('MainEntry','WindowCreated','WindowShown','WebEnvironmentStart','WebEnvironmentReady','WebControllerReady','NavigationStart','BootstrapReady','EditorRendered')
+        if ($welcome) { $required += 'NoCommandFile' }
+        else { $required += @('SingleCommandFile','CommandFileInTracedWindow','FileReadStart','FileReadComplete') }
+        foreach ($stage in $required) {
             $entry = $trace.elapsedFromMainMs.PSObject.Properties[$stage]
             if (-not $entry -or $entry.Value -isnot [ValueType] -or [double]::IsNaN([double]$entry.Value) -or [double]::IsInfinity([double]$entry.Value) -or $entry.Value -lt 0) { throw "Invalid or missing trace stage: $stage" }
         }
@@ -116,39 +165,53 @@ try {
         do {
             $process.Refresh()
             if ($process.HasExited) { throw 'Editor exited after rendering.' }
-            if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.MainWindowTitle.Contains([IO.Path]::GetFileName($File)) -and $process.Responding) { $responsive = $true; break }
+            $expected = if ($welcome) { 'の使い方.md' } else { [IO.Path]::GetFileName($File) }
+            if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.MainWindowTitle.Contains($expected) -and $process.Responding) { $responsive = $true; break }
             Start-Sleep -Milliseconds 100
         } while ([DateTime]::UtcNow -lt $uiDeadline)
         if (-not $responsive) { throw 'Editor window was absent, unresponsive or did not display the requested file.' }
         $result = [ordered]@{ variant=$Variant; format=$Format; warmup=$Warmup; round=$Round; processToMainMs=$trace.processToMainMs; editorRenderedFromMainMs=$trace.elapsedFromMainMs.EditorRendered; estimatedProcessToRenderedMs=[Math]::Round($trace.processToMainMs + $trace.elapsedFromMainMs.EditorRendered,2); observedLaunchToTraceMs=$observed; stages=$trace.elapsedFromMainMs }
+        if ($CompareRevisions -and $Format -eq 'md') { $result.forwardToTitleMs = Measure-Forward $secondFile }
         Write-Host ('STARTUP_SAMPLE ' + ($result | ConvertTo-Json -Depth 8 -Compress))
         if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(45000) -or $process.ExitCode -ne 0) { throw 'Editor did not close normally.' }
         $script:process = $null
         if (Get-Process -Name 'MD-Split' -ErrorAction SilentlyContinue) { throw 'Editor process remains after close.' }
         Wait-WebViewExit
+        if ($welcome) { Move-TestProfile $data (Join-Path $root "welcome-$Variant-$Round") }
+        elseif ($CompareRevisions) { Move-TestProfile $data $savedProfile }
         return $result
     }
 
     $results = [Collections.Generic.List[object]]::new()
-    foreach ($format in @('txt','log','py','md')) {
+    $secondFile = Join-Path $root 'second document.md'
+    if ($CompareRevisions) { [IO.File]::WriteAllText($secondFile, "# Second document`r`nAnother tab.`r`n") }
+    foreach ($format in $formats) {
         $file = Join-Path $root ("startup.$format")
-        [IO.File]::WriteAllText($file, "Example startup document`r`nSecond line`r`n", [Text.UTF8Encoding]::new($false))
+        if ($format -eq 'csv') {
+            $rows = @(1..100 | ForEach-Object { "$_,Example $_,ok" })
+            [IO.File]::WriteAllLines($file, (@('id,name,status') + $rows), [Text.UTF8Encoding]::new($false))
+        } elseif ($format -ne 'welcome') {
+            [IO.File]::WriteAllText($file, "Example startup document`r`nSecond line`r`n", [Text.UTF8Encoding]::new($false))
+        }
         # One excluded warmup per variant and format; alternate order each round.
         for ($round = 0; $round -le $Samples; $round++) {
-            $order = if ($round % 2 -eq 0) { @('normal','r2r') } else { @('r2r','normal') }
+            $order = if ($round % 2 -eq 0) { $variants } else { $variants[1,0] }
             foreach ($variant in $order) {
                 $entry = Measure-One $variant $format $file ($round -eq 0) $round
                 $results.Add($entry)
             }
         }
     }
-    $summaries = foreach ($format in @('txt','log','py','md')) {
-        foreach ($variant in @('normal','r2r')) {
-            $values = @($results | Where-Object { $_.format -eq $format -and $_.variant -eq $variant -and -not $_.warmup } | ForEach-Object { $_.estimatedProcessToRenderedMs } | Sort-Object)
+    if ($CompareRevisions) { $formats += 'secondary-md' }
+    $summaries = foreach ($format in $formats) {
+        $sourceFormat = if ($format -eq 'secondary-md') { 'md' } else { $format }
+        $metric = if ($format -eq 'secondary-md') { 'forwardToTitleMs' } else { 'estimatedProcessToRenderedMs' }
+        foreach ($variant in $variants) {
+            $values = @($results | Where-Object { $_.format -eq $sourceFormat -and $_.variant -eq $variant -and -not $_.warmup } | ForEach-Object { $_[$metric] } | Sort-Object)
             if ($values.Count -ne $Samples) { throw 'Incorrect number of benchmark samples.' }
             $middle = [int][Math]::Floor($values.Count / 2)
             $median = if ($values.Count % 2 -eq 1) { $values[$middle] } else { ($values[$middle - 1] + $values[$middle]) / 2 }
-            [ordered]@{ format=$format; variant=$variant; medianMs=[Math]::Round($median,2); samplesMs=$values }
+            [ordered]@{ format=$format; variant=$variant; metric=$metric; medianMs=[Math]::Round($median,2); samplesMs=$values }
         }
     }
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($report))

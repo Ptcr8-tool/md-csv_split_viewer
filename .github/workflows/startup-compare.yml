@@ -2,11 +2,14 @@ name: Compare native startup
 on:
   workflow_dispatch:
   push:
-    branches: [dev]
+    branches: [dev, perf/fast-start-file-open]
     paths:
       - '.github/workflows/startup-compare.yml'
       - 'tests/installer/Measure-NativeStartup.ps1'
-      - 'native/StartupTrace.cs'
+      - 'native/**'
+      - 'src/**'
+      - 'index.html'
+      - 'vite.config.js'
 
 permissions:
   contents: read
@@ -15,6 +18,8 @@ jobs:
   compare:
     runs-on: windows-2025
     timeout-minutes: 75
+    env:
+      COMPARE_REVISIONS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/perf/fast-start-file-open' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,7 +33,27 @@ jobs:
           dotnet-version: '10.0.x'
       - run: npm ci
       - run: npm run build
+      - name: Check out previous Windows build source
+        if: env.COMPARE_REVISIONS == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 980eb4760df5242dc51a437065e5afef4ab19101
+          path: baseline
+      - name: Publish baseline and candidate with their respective project defaults
+        if: env.COMPARE_REVISIONS == 'true'
+        shell: pwsh
+        run: |
+          npm --prefix baseline ci
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline npm ci failed.' }
+          npm --prefix baseline run build
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline web build failed.' }
+          dotnet publish baseline/native/MdSplit.csproj -c Release -r win-x64 --self-contained true -o release/startup-baseline
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline publish failed.' }
+          dotnet publish native/MdSplit.csproj -c Release -r win-x64 --self-contained true -o release/startup-candidate
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate publish failed.' }
       - name: Publish normal and ReadyToRun builds
+        if: env.COMPARE_REVISIONS != 'true'
         shell: pwsh
         run: |
           dotnet publish native/MdSplit.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=false -o release/startup-normal
@@ -62,7 +87,11 @@ jobs:
       - name: Measure isolated native startup
         shell: pwsh
         run: |
-          & ./tests/installer/Measure-NativeStartup.ps1 -NormalPayload 'release/startup-normal' -ReadyToRunPayload 'release/startup-r2r' -Runtime $env:MDSPLIT_COMPARISON_RUNTIME -ReportPath 'release/native-startup-comparison.json'
+          if ($env:COMPARE_REVISIONS -eq 'true') {
+            & ./tests/installer/Measure-NativeStartup.ps1 -CompareRevisions -BaselinePayload 'release/startup-baseline' -CandidatePayload 'release/startup-candidate' -Runtime $env:MDSPLIT_COMPARISON_RUNTIME -ReportPath 'release/native-startup-comparison.json'
+          } else {
+            & ./tests/installer/Measure-NativeStartup.ps1 -NormalPayload 'release/startup-normal' -ReadyToRunPayload 'release/startup-r2r' -Runtime $env:MDSPLIT_COMPARISON_RUNTIME -ReportPath 'release/native-startup-comparison.json'
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-startup-comparison

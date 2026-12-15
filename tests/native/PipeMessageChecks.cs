@@ -21,6 +21,10 @@ internal static class PipeMessageChecks
         finally { UiLanguage.Current = originalLanguage; }
         var args = new[] { @"C:\Documents\文章 と 絵文字🙂.md", @"C:\Documents\表.csv", "--option" };
         var json = PipeMessagePolicy.Encode(args);
+        assert(json == JsonSerializer.Serialize(args), "fast sender is compatible with existing editor instances");
+        var tooLong = false;
+        try { PipeMessagePolicy.Encode([new string('文', PipeMessagePolicy.MaxPathLength)]); } catch (IOException) { tooLong = true; }
+        assert(tooLong, "sender checks the escaped message length");
         assert(PipeMessagePolicy.Decode(json).SequenceEqual(args), "single-instance pipe preserves Windows paths, spaces, Unicode and options");
         using (var reader = new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes(json + "\r\n"))))
             assert(await PipeMessagePolicy.ReadLine(reader, CancellationToken.None) == json, "single-instance pipe handles the Windows CRLF sender");
