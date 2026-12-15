@@ -30,6 +30,14 @@ jobs:
           }
           Add-Type -AssemblyName UIAutomationClient
           Add-Type -AssemblyName UIAutomationTypes
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class UpdateProbeExit {
+              [DllImport("kernel32.dll", SetLastError = true)]
+              public static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+          }
+          '@
           $root = Join-Path $env:RUNNER_TEMP ('mdsplit-live-' + [guid]::NewGuid().ToString('N'))
           [void](New-Item -Path $root -ItemType Directory)
           $app = Join-Path $root 'Application'
@@ -131,7 +139,17 @@ jobs:
           if (-not $after) { throw 'The installer did not reopen the editor with the expected document.' }
           Test-Installed '1.1.5'
           [void](Wait-Ui $after $marker -Content)
-          if (-not $after.CloseMainWindow() -or -not $after.WaitForExit(45000) -or $after.ExitCode -ne 0) { throw 'The new editor failed to close normally.' }
+          Write-Output 'PASS: the new version reopened the synthetic document with the expected text.'
+          # The installer, not this PowerShell session, launched this process. Hold a
+          # process handle before closing it so its exit status can be read reliably.
+          $handle = $after.Handle
+          if (-not $after.CloseMainWindow()) { throw 'CloseMainWindow was refused.' }
+          if (-not $after.WaitForExit(45000)) { throw 'Timed out waiting for application exit.' }
+          [uint32]$exitStatus = 0
+          if (-not [UpdateProbeExit]::GetExitCodeProcess($handle, [ref]$exitStatus)) { throw 'Could not retrieve exit status.' }
+          Write-Output "Application exit code: $exitStatus"
+          if ($exitStatus -ne 0) { throw "Unexpected v1.1.5 exit status: $exitStatus" }
+          $after.Dispose()
           $prefs = [IO.File]::ReadAllText($settings) | ConvertFrom-Json
           if ($prefs.language -ne 'en' -or $prefs.fontSize -ne 17 -or $prefs.theme -ne 'light' -or
               $prefs.sessionPolicy -ne 'clear' -or $prefs.updateCheckDays -ne 7 -or [IO.File]::ReadAllText($doc) -cne $marker) {
